@@ -1193,7 +1193,9 @@ def main():
         print(f"    조건에 맞는 기업 {len(firms):,}곳")
         fundamentals(firms)
         prices(firms, os.path.dirname(os.path.abspath(__file__)))
-        acc_scan(firms, done_buckets())
+        carry_acc(firms, a.out)
+        if market_open():  # 장이 끝나면 nasdaq.com이 그날 체결 기록을 지워서, 장중에만 새로 확인해요
+            acc_scan(firms, done_buckets())
         sdays = short_volume(firms)
         si_date = short_interest(firms)
         filings = [f for f in daily_filings(DAYS) if f["cik"] in firms]
@@ -1207,6 +1209,23 @@ def main():
     print(f"완료: 기업 {len(firms):,}곳, 공시 {len(data['items']):,}건")
     report(data)
     print("열기:", path)
+
+
+def carry_acc(firms, out):
+    """올라가 있는 사이트에서 같은 거래일에 쌓인 30분 매집 기록을 이어받아요."""
+    base = load_base(out)
+    if not base:
+        return
+    day, n = session_day(), 0
+    old = {f["cik"]: f for f in base.get("firms", [])}
+    for c, f in firms.items():
+        o = old.get(c)
+        if o and o.get("accd") == day and o.get("accw"):
+            for k in ("accd", "accw", "acc", "al", "alday"):
+                if k in o:
+                    f[k] = o[k]
+            n += 1
+    print(f"    오늘({day}) 쌓인 30분 매집 기록 {n}곳 이어받음")
 
 
 def write_site(data, out):
