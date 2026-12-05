@@ -1349,7 +1349,6 @@ footer{background:var(--ink);color:var(--bg)}footer p{margin:0 0 8px;font-size:1
   <div><div class="mut" id="upd"></div>
    <h1>나스닥 소형주, 공시부터 한국어로</h1>
    <p class="lead">스톡시는 시가총액 1억 달러 미만 나스닥 기업의 공시를 매일 읽고, 한국어 한 줄 요약과 호재·악재 강도, 오늘 변동, 공매도, 워런트, 매집 신호를 한 화면에 정리해요.</p>
-   <form class="sbox" id="hs"><input id="hq" list="tk" placeholder="티커나 회사 이름 (예: PAVS)" aria-label="종목 검색" autocomplete="off"><button type="submit">검색</button></form>
   </div>
   <ul class="feat">
    <li><b class="n">1</b><div><b>공시 한 줄 요약</b><div class="mut">8-K·6-K 본문을 읽고 증자, 주식병합, 상장요건 같은 핵심을 한국어 문장으로 정리해요.</div></div></li>
@@ -1428,7 +1427,7 @@ const PL=['강한 악재','악재','약한 악재','중립','약한 호재','호
 const pb=(p,mix)=>p==null?'':mix&&p===0?'<span class="pb mx">혼재</span>':`<span class="pb p${p+3}">${PL[p+3]}</span>`;
 const SL=['','낮음','보통','높음'];
 const AL=['','관찰','매집 신호','강한 매집 신호'];
-const ac=f=>f.al>=2?`<span class="ac a${f.al}">최근 30분 ${AL[f.al]}</span>`:f.alday?`<span class="ac">오늘 신호 ${f.alday}칸</span>`:'';
+const ac=f=>f.al>=2?`<span class="ac a${f.al}">${D.open?'최근':'마지막'} 30분 ${AL[f.al]}</span>`:f.alday?`<span class="ac">오늘 신호 ${f.alday}칸</span>`:'';
 const wl=w=>{const[h,m]=w.split(':');return `${w}~${m==='30'?String(+h+1).padStart(2,'0')+':00':h+':30'}`};
 const F=D.firms,byCik={};D.items.forEach(i=>(byCik[i.cik]=byCik[i.cik]||[]).push(i));
 const hot={short:f=>f.pl===3,vol:f=>f.tabs!=null&&f.tabs>=T.vol,neg:f=>f.worst!=null&&f.worst<=-2,st:f=>!!f.s};
@@ -1540,7 +1539,6 @@ function card(f,v){
   <p class="mut"><a href="https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=${esc(f.cik)}" target="_blank" rel="noopener">SEC 공시 전체 보기</a></p></div></div>`;
 }
 const go=v=>{const f=find(v);location.hash=f?'s-'+f.k:'search';if(!f)card(null,v)};
-$('hs').addEventListener('submit',e=>{e.preventDefault();go($('hq').value)});
 $('ss').addEventListener('submit',e=>{e.preventDefault();go($('sq').value)});
 $('howto').appendChild($('how'));
 function route(){
