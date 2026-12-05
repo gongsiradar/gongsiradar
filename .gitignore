@@ -1,0 +1,5 @@
+# 실행할 때 생기는 임시 파일과 결과물은 올리지 않아요
+__pycache__/
+*.pyc
+site/
+price_cache.json
