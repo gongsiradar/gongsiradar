@@ -52,6 +52,7 @@ TR_DIAG = {}  # 체결 응답 진단 (첫 응답 일부를 로그에 남겨요)
 ACC_TOP = 200        # 매집 신호를 확인할 종목 수 (오늘 많이 움직인 순)
 ACC_MIN = 10_000     # 이 주수 이상이면서
 ACC_ROUND = 1_000    # 이 단위로 딱 떨어지는 체결을 '큰 정수 체결'로 봐요
+PROFILE = "https://api.nasdaq.com/api/company/{}/company-profile"
 DOC_FORMS = {"8-K", "8-K/A", "6-K", "6-K/A", "424B5", "424B4"}
 KST = timezone(timedelta(hours=9))
 
@@ -596,6 +597,42 @@ def acc_scan(firms, buckets):
     if TR_DIAG:
         for k, v in TR_DIAG.items():
             print(f"      진단 {k}: {v}")
+
+
+def one_profile(ticker):
+    """nasdaq.com 회사 소개에서 홈페이지 주소를 찾아요. 실패하면 None, 없으면 빈 글자."""
+    try:
+        d = json.loads(fetch(PROFILE.format(ticker), sec=False, timeout=PRICE_TIMEOUT))
+    except Exception as e:
+        TR_DIAG.setdefault("profile_error", f"{ticker}: {e}")
+        return None
+    data = d.get("data") or {}
+    url = data.get("CompanyUrl") or data.get("companyUrl") or {}
+    url = url.get("value") if isinstance(url, dict) else url
+    if not url:
+        TR_DIAG.setdefault("profile_empty", f"{ticker}: {json.dumps(d, ensure_ascii=False)[:300]}")
+        return ""
+    return re.sub(r"^https?://", "", str(url).strip(), flags=re.I).split("/")[0].lower()
+
+
+def profiles(firms):
+    """홈페이지 주소가 없는 기업은 nasdaq.com 회사 소개에서 가져와요 (회사 마크용)."""
+    from concurrent.futures import ThreadPoolExecutor
+    todo = [f for f in firms.values() if not f.get("web")]
+    if not todo:
+        return
+    print(f"    회사 홈페이지 찾는 중 ({len(todo):,}곳)...")
+    with ThreadPoolExecutor(max_workers=PRICE_WORKERS) as pool:
+        probe = todo[:15]
+        res = list(pool.map(lambda f: one_profile(f["k"]), probe))
+        if not any(r is not None for r in res):
+            print("    ※ 회사 소개를 받지 못했어요 (글자 마크로 대신해요)", TR_DIAG.get("profile_error", ""))
+            return
+        res += list(pool.map(lambda f: one_profile(f["k"]), todo[15:]))
+    for f, w in zip(todo, res):
+        if w:
+            f["web"] = w
+    print(f"    회사 홈페이지 {sum(1 for f in todo if f.get('web')):,}곳 찾음", TR_DIAG.get("profile_empty", "")[:200])
 
 
 def short_interest(firms):
@@ -1200,6 +1237,7 @@ def main():
         si_date = short_interest(firms)
         filings = [f for f in daily_filings(DAYS) if f["cik"] in firms]
         meta = filing_meta(firms, filings)
+        profiles(firms)
         texts = read_filings(filings, meta)
     except Exception as e:
         print("오류가 났어요:", e)
