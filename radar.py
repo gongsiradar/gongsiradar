@@ -946,6 +946,26 @@ def build(firms, filings, meta, texts, short_days, si_date=None):
             "firms": sorted(firms.values(), key=lambda f: f["k"]), "items": rows}
 
 
+def report(data):
+    """실행 기록 끝에 점검 요약을 남겨요. 규칙을 고칠 때 이걸 보고 판단해요."""
+    from collections import Counter
+    F, I = data["firms"], data["items"]
+    cov = lambda k: sum(1 for f in F if f.get(k) is not None)
+    print("── 점검 요약 ──")
+    print(f"기업 {len(F):,} · 현금 {cov('cash')} · 워런트 {cov('warp')} · 공매도 잔고 {cov('sipct')} · "
+          f"거래 비율 {cov('sr')} · 오늘 변동 {cov('tchg')} · 몰림 신호 높음 {sum(1 for f in F if f.get('pl') == 3)}")
+    read = [i for i in I if i.get("sm")]
+    miss = [i for i in read if i["sm"].startswith("눈에 띄는")]
+    c = Counter(i["p"] for i in I if i.get("p") is not None)
+    print(f"공시 {len(I)} · 요약 {len(read)} · 핵심 못 찾음 {len(miss)} · 강도 " +
+          ", ".join(f"{k:+d}:{v}" for k, v in sorted(c.items())))
+    show = sorted(read, key=lambda i: i.get("p") or 0)
+    for title, rows in (("악재 쪽", show[:10]), ("호재 쪽", show[::-1][:8]), ("핵심 못 찾음", miss[:8])):
+        print(f"  [{title}]")
+        for i in rows:
+            print(f"   {i.get('p') if i.get('p') is not None else '-':>2} {i['k']:<6} {i['t'][:34]:<34} | {i['sm'][:160]}")
+
+
 def main():
     try:
         sys.stdout.reconfigure(encoding="utf-8")
@@ -975,6 +995,7 @@ def main():
     with open(path, "w", encoding="utf-8") as f:
         f.write(TEMPLATE.replace("__DATA__", json.dumps(data, ensure_ascii=False).replace("</", "<\\/")))
     print(f"완료: 기업 {len(firms):,}곳, 공시 {len(data['items']):,}건")
+    report(data)
     print("열기:", path)
 
 
