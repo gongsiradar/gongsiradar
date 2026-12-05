@@ -46,6 +46,10 @@ NASDAQ_LIST = "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt"
 FINRA = "https://cdn.finra.org/equity/regsho/daily/CNMSshvol{:%Y%m%d}.txt"
 FINRA_SI = "https://cdn.finra.org/equity/otcmarket/biweekly/shrt{:%Y%m%d}.csv"
 HIST = "https://api.nasdaq.com/api/quote/{}/historical?assetclass=stocks&fromdate={}&todate={}&limit=40"
+TRADES = "https://api.nasdaq.com/api/quote/{}/realtime-trades?&limit=500&fromTime=00:00"
+ACC_TOP = 200        # 매집 신호를 확인할 종목 수 (오늘 많이 움직인 순)
+ACC_MIN = 10_000     # 이 주수 이상이면서
+ACC_ROUND = 1_000    # 이 단위로 딱 떨어지는 체결을 '큰 정수 체결'로 봐요
 DOC_FORMS = {"8-K", "8-K/A", "6-K", "6-K/A", "424B5", "424B4"}
 KST = timezone(timedelta(hours=9))
 
@@ -446,6 +450,70 @@ def prices(firms, folder):
     except Exception:
         pass
     print(f"    주가 {sum(1 for f in firms.values() if 'vol' in f):,}곳 확인")
+
+
+def one_trades(ticker):
+    """nasdaq.com 최근 체결 목록 [(시각, 가격, 주수)] 시간순. 나스닥 거래소 체결만 들어 있어요."""
+    try:
+        d = json.loads(fetch(TRADES.format(ticker), sec=False, timeout=PRICE_TIMEOUT))
+    except Exception:
+        return None
+    out = []
+    for r in ((d.get("data") or {}).get("rows") or []):
+        p, v = _pf(str(r.get("nlsPrice", "")).replace(" ", "")), _pf(r.get("nlsShareVolume"))
+        if p and v:
+            out.append((str(r.get("nlsTime", "")), p, int(v)))
+    out.sort(key=lambda x: x[0])
+    return out
+
+
+def accumulation(trades):
+    """큰 정수 체결이 반복되고 대부분 올라가는(또는 같은) 가격에 체결됐는지 봐요."""
+    big, prev, last_tick = [], None, 0
+    for t, p, v in trades:
+        if prev is not None and p != prev:
+            last_tick = 1 if p > prev else -1
+        prev = p
+        if v >= ACC_MIN and v % ACC_ROUND == 0:
+            big.append((t, p, v, last_tick))
+    if not big:
+        return None
+    from collections import Counter
+    up = sum(1 for b in big if b[3] >= 0) / len(big)
+    size, rep = Counter(b[2] for b in big).most_common(1)[0]
+    lvl = 0
+    if len(big) >= 3 and up >= 2 / 3:
+        lvl = 3 if (len(big) >= 6 or rep >= 3) else 2
+    elif len(big) >= 2:
+        lvl = 1
+    return {"lvl": lvl, "n": len(big), "sum": sum(b[2] for b in big), "up": round(up * 100),
+            "rep": [size, rep], "ex": [[b[0], b[1], b[2]] for b in big[-6:]], "all": len(trades)}
+
+
+def acc_scan(firms):
+    """오늘 많이 움직인 종목의 체결을 보고 매집 가능성 신호를 계산해요."""
+    from concurrent.futures import ThreadPoolExecutor
+    pick = sorted([f for f in firms.values() if f.get("tabs") is not None], key=lambda f: -f["tabs"])[:ACC_TOP]
+    print(f"    큰 정수 체결(매집 신호) 확인 중 ({len(pick)}곳)...")
+    ok = 0
+    with ThreadPoolExecutor(max_workers=PRICE_WORKERS) as pool:
+        probe = pick[:15]
+        res = list(pool.map(lambda f: one_trades(f["k"]), probe))
+        if probe and not any(res):
+            print("    ※ 체결 목록을 받지 못했어요 (매집 신호 없이 계속해요)")
+            return
+        res += list(pool.map(lambda f: one_trades(f["k"]), pick[15:]))
+    et = et_now()
+    for f, tr in zip(pick, res):
+        if tr is None:
+            continue
+        ok += 1
+        a = accumulation(tr)
+        if a:
+            a["at"] = f"미국 동부 {et:%m.%d %H:%M} 기준"
+            f["acc"], f["al"] = a, a["lvl"]
+    print(f"    체결 목록 {ok}곳 확인, 큰 정수 체결 있는 곳 {sum(1 for f in pick if f.get('acc'))}곳, "
+          f"매집 신호 {sum(1 for f in pick if (f.get('al') or 0) >= 2)}곳")
 
 
 def short_interest(firms):
@@ -1000,6 +1068,11 @@ def report(data):
     c = Counter(i["p"] for i in I if i.get("p") is not None)
     print(f"공시 {len(I)} · 요약 {len(read)} · 핵심 못 찾음 {len(miss)} · 강도 " +
           ", ".join(f"{k:+d}:{v}" for k, v in sorted(c.items())))
+    acc = sorted([f for f in F if f.get("acc")], key=lambda f: (-(f.get("al") or 0), -f["acc"]["n"]))
+    print(f"매집 신호 강 {sum(1 for f in acc if f['al'] == 3)} · 보통 {sum(1 for f in acc if f['al'] == 2)} · 관찰 {sum(1 for f in acc if f['al'] == 1)}")
+    for f in acc[:6]:
+        a = f["acc"]
+        print(f"   매집{f['al']} {f['k']:<6} 큰 체결 {a['n']}건 합계 {a['sum']:,}주 · 오름/같음 {a['up']}% · 같은 크기 {a['rep'][0]:,}주×{a['rep'][1]} · 체결 {a['all']}건 중")
     show = sorted(read, key=lambda i: i.get("p") or 0)
     for title, rows in (("악재 쪽", show[:10]), ("호재 쪽", show[::-1][:8]), ("핵심 못 찾음", miss[:8])):
         print(f"  [{title}]")
@@ -1021,6 +1094,7 @@ def main():
         print(f"    조건에 맞는 기업 {len(firms):,}곳")
         fundamentals(firms)
         prices(firms, os.path.dirname(os.path.abspath(__file__)))
+        acc_scan(firms)
         sdays = short_volume(firms)
         si_date = short_interest(firms)
         filings = [f for f in daily_filings(DAYS) if f["cik"] in firms]
@@ -1119,10 +1193,56 @@ td.sum{max-width:20em}
 .pl{margin:0;padding-left:20px;line-height:1.9}.pc{border:2px solid var(--ink);padding:18px}.pp{font:800 32px Archivo,"Noto Sans KR",system-ui,sans-serif;font-stretch:112%}
 .pb2{display:block;text-align:center;font:800 16px "Noto Sans KR",system-ui,sans-serif;padding:13px;background:var(--red);color:#fff;text-decoration:none;border:0;width:100%}
 .pb2[aria-disabled=true]{background:var(--soft);color:var(--mut);cursor:default}
+nav.mn{display:flex;gap:4px;flex-wrap:wrap}nav.mn a{color:var(--ink);text-decoration:none;font-weight:600;font-size:15px;padding:7px 11px;border-bottom:3px solid transparent}
+nav.mn a[aria-current=page]{border-color:var(--red)}nav.mn a.pro-l{border:0;color:#fff;padding:7px 12px}
+.hd2{display:flex;justify-content:space-between;align-items:center;gap:10px 18px;flex-wrap:wrap}
+.hero{display:grid;grid-template-columns:minmax(0,1fr);gap:28px;align-items:end}@media(min-width:960px){.hero{grid-template-columns:minmax(0,6fr) minmax(0,5fr)}}
+.hero h1{font-size:clamp(34px,5vw,56px);margin-bottom:12px}.lead{font-size:17px;max-width:38em;margin:0 0 18px}
+.sbox{display:flex;gap:8px;flex-wrap:wrap}.sbox input{font:18px "Noto Sans KR",system-ui,sans-serif;padding:12px 14px;border:3px solid var(--ink);background:var(--bg);color:var(--ink);flex:1 1 14em;border-radius:0}
+.sbox button{font:800 16px "Noto Sans KR",system-ui,sans-serif;padding:12px 20px;background:var(--ink);color:var(--bg);border:0;cursor:pointer}
+.feat{list-style:none;margin:0;padding:0;border-top:3px solid var(--ink)}.feat li{display:grid;grid-template-columns:2.2em minmax(0,1fr);gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}
+.feat b.n{font:800 22px Archivo,system-ui,sans-serif;color:var(--red)}
+.hl{display:grid;grid-template-columns:repeat(auto-fit,minmax(16em,1fr));gap:24px;margin-top:34px}
+.hl ol{list-style:none;margin:0;padding:0}.hl li{display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid var(--line);font-size:15px}
+.hl a{color:var(--ink);text-decoration:none;font-weight:800;font-family:Archivo,"Noto Sans KR",system-ui,sans-serif}.hl a:hover{color:var(--red)}
+.hl small{color:var(--mut);font-size:12px;display:block;font-weight:400;font-family:"Noto Sans KR",system-ui,sans-serif}
+.ac{display:inline-block;font-weight:800;font-size:12px;padding:1px 7px;margin:3px 6px 0 0;white-space:nowrap;border:1px solid var(--line);color:var(--mut)}
+.ac.a3{background:var(--pos);border-color:var(--pos);color:#fff}.ac.a2{color:var(--pos);border-color:var(--pos)}
+.card{border-top:4px solid var(--ink);padding-top:16px;margin-top:22px}
+.ch{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;flex-wrap:wrap}
+.ch .tk2{font:800 clamp(34px,5vw,52px)/1 Archivo,system-ui,sans-serif;font-stretch:112%}
+.big{font:800 clamp(40px,7vw,72px)/1 Archivo,system-ui,sans-serif;font-stretch:112%;font-variant-numeric:tabular-nums}
+.cg{display:grid;grid-template-columns:repeat(auto-fit,minmax(10.5em,1fr));gap:0 22px;margin:18px 0}.card a{color:var(--ink)}
+.cg>div{border-top:1px solid var(--line);padding:10px 0}.cg b{display:block;font-size:13px;color:var(--mut);font-weight:600}.cg .v2{font:800 20px Archivo,"Noto Sans KR",system-ui,sans-serif;font-stretch:112%}
+.accb{border-left:4px solid var(--pos);padding:4px 0 4px 14px;margin:16px 0}.accb.none{border-color:var(--line)}
+.tt{border-collapse:collapse;font-size:14px;margin-top:8px;width:auto}.tt td,.tt th{padding:4px 14px 4px 0;border-bottom:1px solid var(--line);cursor:default;font-variant-numeric:tabular-nums}
 footer{background:var(--ink);color:var(--bg)}footer p{margin:0 0 8px;font-size:14px;max-width:80ch}
 </style></head><body>
-<header class="band"><div class="wrap hd"><div class="logo">스톡<b>시</b></div><div class="hr"><span class="mut" id="upd"></span><a class="pro-l" href="#pro">Pro</a></div></div></header>
+<header class="band"><div class="wrap hd2"><a class="logo" href="#home" style="color:inherit;text-decoration:none">스톡<b>시</b></a>
+<nav class="mn" id="nav"><a href="#home">홈</a><a href="#search">종목 검색</a><a href="#list">전체 종목</a><a href="#news">공시 요약</a><a class="pro-l" href="#pro">Pro</a></nav></div></header>
 <main class="band"><div class="wrap">
+<section data-v="home" hidden>
+ <div class="hero">
+  <div><div class="mut" id="upd"></div>
+   <h1>나스닥 소형주, 공시부터 한국어로</h1>
+   <p class="lead">스톡시는 시가총액 1억 달러 미만 나스닥 기업의 공시를 매일 읽고, 한국어 한 줄 요약과 호재·악재 강도, 오늘 변동, 공매도, 워런트, 매집 신호를 한 화면에 정리해요.</p>
+   <form class="sbox" id="hs"><input id="hq" list="tk" placeholder="티커나 회사 이름 (예: PAVS)" aria-label="종목 검색" autocomplete="off"><button type="submit">검색</button></form>
+  </div>
+  <ul class="feat">
+   <li><b class="n">1</b><div><b>공시 한 줄 요약</b><div class="mut">8-K·6-K 본문을 읽고 증자, 주식병합, 상장요건 같은 핵심을 한국어 문장으로 정리해요.</div></div></li>
+   <li><b class="n">2</b><div><b>호재·악재 강도</b><div class="mut">내용과 규모(시총 대비 조달 금액 등)를 함께 보고 7단계로 표시해요.</div></div></li>
+   <li><b class="n">3</b><div><b>매집·공매도 신호</b><div class="mut">큰 정수 단위 체결 반복과 공매도 잔고·거래 비율을 근거와 함께 보여줘요.</div></div></li>
+  </ul>
+ </div>
+ <div class="hl" id="hl"></div>
+</section>
+<section data-v="search" hidden>
+ <h1>종목 검색</h1>
+ <form class="sbox" id="ss"><input id="sq" list="tk" placeholder="티커나 회사 이름" aria-label="종목 검색" autocomplete="off"><button type="submit">검색</button></form>
+ <datalist id="tk"></datalist>
+ <div id="card"></div>
+</section>
+<section data-v="list" hidden>
 <div class="top">
  <div>
   <h1 id="h1"></h1>
@@ -1143,16 +1263,19 @@ footer{background:var(--ink);color:var(--bg)}footer p{margin:0 0 8px;font-size:1
   <th data-s="warp">워런트</th><th data-s="sipct">공매도</th><th data-s="ps">몰림 신호</th><th data-s="sg">호재·악재</th>
  </tr></thead><tbody id="tb"></tbody></table></div>
 <div class="pg" id="pg"></div>
-<div class="feed sec"><h2>최근 공시 요약</h2>
+<div id="howto"></div>
+</section>
+<section data-v="news" hidden><div class="sec"><h1 style="margin-bottom:10px">최근 공시 요약</h1>
  <div class="ctl" style="margin:4px 0 6px" id="ff"></div>
- <ul class="fl" id="feed"></ul></div>
-<section class="pro sec" id="pro"><div class="pg2">
+ <ul class="fl feed" id="feed"></ul></div></section>
+<section data-v="pro" hidden><div class="pro sec" style="margin-top:0"><div class="pg2">
  <div><h2>스톡시 Pro</h2><p class="mut" style="margin:0 0 10px">무료 화면은 그대로 쓸 수 있어요. Pro는 놓치기 쉬운 공시를 먼저 알려주는 기능이에요.</p>
  <ul class="pl"><li>관심종목에 새 공시가 뜨면 텔레그램으로 바로 알림</li><li>강한 악재·강한 호재가 나온 종목 즉시 알림</li><li>미국 장중 더 자주 갱신</li><li>종목별 공매도 잔고·호재·악재 이력 그래프</li></ul></div>
  <div class="pc"><div class="pp" id="pp"></div><div class="mut" style="margin-bottom:12px">예정 가격 · 언제든 해지 가능하게 만들 예정이에요</div><div id="pbtn"></div>
  <p class="mut" style="margin:12px 0 0;font-size:13px">Pro도 투자 권유나 종목 추천이 아니에요. 공시 정보를 더 빨리 정리해 알려주는 서비스예요.</p></div>
-</div></section>
-<div class="sec" style="margin-top:32px"><h2>숫자 읽는 법</h2>
+</div></div></section>
+<div class="sec" style="margin-top:32px" id="how"><h2>숫자 읽는 법</h2>
+<p class="mut" style="margin:0 0 6px"><b>매집 신호</b>는 갱신할 때 nasdaq.com에서 받은 최근 체결 목록(나스닥 거래소 체결만)에서 1만 주 이상이면서 천 주 단위로 딱 떨어지는 큰 체결을 찾아요. 그런 체결이 3번 이상이고 3분의 2 이상이 직전 체결가보다 같거나 높은 가격이면 "매집 신호", 6번 이상이거나 같은 크기가 3번 이상 반복되면 "강한 매집 신호"예요. 누가 샀는지는 알 수 없고, 실시간이 아니라 갱신 시점의 기록이에요. 오늘 많이 움직인 상위 200개 종목만 확인해요.</p>
 <p class="mut" style="margin:0 0 6px"><b>공시 신호</b>는 8-K·6-K 본문과 보도자료에서 "주식병합", "증자", "상장요건 미달·회복", "FDA 승인", "수주" 같은 표현을 찾아 만든 자동 요약이에요. <b>호재·악재 강도</b>는 내용의 종류에 규모를 더해 7단계로 정해요. 조달 금액이 시총의 몇 %인지, 주식 수가 얼마나 늘 수 있는지, 계약·자사주 매입 금액이 시총의 몇 %인지를 따지고, 공시마다 강도 근거를 적어 둬요. 호재·악재는 그런 내용이 보통 기존 주주에게 어떤 의미인지를 뜻하고, 주가 방향 예측이 아니에요. 보도자료 끝의 면책 문구는 읽지 않지만, 문장을 잘못 읽을 수 있으니 원문을 꼭 확인하세요.</p>
 <p class="mut" style="margin:0 0 6px"><b>오늘 변동</b>은 미국 장중에 갱신되면 그 시각 가격의 등락률이고, 장 마감 뒤나 주말에는 마지막 거래일 본장 종가 기준 등락률이에요. 일중 변동폭은 그날 최고가와 최저가 차이를 전날 종가로 나눈 값이에요. 장중 가격은 몇 분 늦을 수 있어요.</p>
 <p class="mut" style="margin:0 0 6px"><b>시총</b>은 나스닥 사이트의 그날 값이에요. 없으면 기업이 신고한 유통시총(public float)으로 대신하고 날짜를 적어요. <b>현금</b>은 가장 최근 재무제표의 현금 및 현금성자산이에요.</p>
@@ -1181,6 +1304,8 @@ const se=s=>s?`<span class="se ${s}">${SE[s]}</span>`:'';
 const PL=['강한 악재','악재','약한 악재','중립','약한 호재','호재','강한 호재'];
 const pb=(p,mix)=>p==null?'':mix&&p===0?'<span class="pb mx">혼재</span>':`<span class="pb p${p+3}">${PL[p+3]}</span>`;
 const SL=['','낮음','보통','높음'];
+const AL=['','관찰','매집 신호','강한 매집 신호'];
+const ac=f=>f.acc?`<span class="ac a${f.al}">${AL[f.al]||'큰 체결 '+f.acc.n+'건'}</span>`:'';
 const F=D.firms,byCik={};D.items.forEach(i=>(byCik[i.cik]=byCik[i.cik]||[]).push(i));
 const hot={short:f=>f.pl===3,vol:f=>f.tabs!=null&&f.tabs>=T.vol,neg:f=>f.worst!=null&&f.worst<=-2,st:f=>!!f.s};
 const FIG=[['short','공매도 몰림 신호 높음'],['neg','악재 이상 공시 기업'],['vol',`오늘 ±${T.vol}% 이상 움직인 기업`],['st','나스닥 지정 기업']];
@@ -1209,7 +1334,7 @@ function cell(f){
  const sg=f.nf?`${f.worst<0?pb(f.worst):''}${f.best>0?pb(f.best):''}${!(f.worst<0)&&!(f.best>0)?`<small>공시 ${f.nf}건</small>`:`<small>악재 ${f.neg||0} · 호재 ${f.pos||0} · 공시 ${f.nf}건</small>`}${f.ls?`<small>${esc(f.ls.length>80?f.ls.slice(0,80)+'…':f.ls)}</small>`:''}`:'<small>최근 공시 없음</small>';
  return `<td><span class="tk">${esc(f.k)}</span> <small>${esc(f.n)}</small>${f.s?`<span class="st">나스닥 지정: ${esc(f.s)}</span>`:''}</td>
  <td data-l="시총"><span class="v">${usd(f.cap)}</span><small>${f.src==='cap'?'오늘':'유통시총 '+ym(f.cd)}</small></td>
- <td data-l="오늘 변동">${vol}</td>
+ <td data-l="오늘 변동">${vol}${f.al?ac(f):''}</td>
  <td data-l="현금"><span class="v">${usd(f.cash)}</span><small>${f.cashp!=null?`시총의 ${Math.round(f.cashp)}% · `:''}${f.cashd?ym(f.cashd):'데이터 없음'}${f.fx?` · ${esc(f.fx)} 환산`:''}</small></td>
  <td data-l="워런트">${war}${nw}</td>
  <td data-l="공매도">${si}${sr}</td>
@@ -1248,9 +1373,61 @@ document.querySelector('thead').addEventListener('click',e=>{const th=e.target.c
 $('pg').addEventListener('click',e=>{const b=e.target.closest('[data-p]');if(b){page+=+b.dataset.p;table();scrollTo({top:$('tb').getBoundingClientRect().top+scrollY-120})}});
 const tog=e=>{const tr=e.target.closest('tr.r');if(!tr||e.target.closest('a'))return;open=open===tr.dataset.c?null:tr.dataset.c;table()};
 $('tb').addEventListener('click',tog);$('tb').addEventListener('keydown',e=>{if(e.key==='Enter')tog(e)});
+const BY={};F.forEach(f=>BY[f.k]=f);
+$('tk').innerHTML=F.map(f=>`<option value="${esc(f.k)}">${esc(f.n)}</option>`).join('');
+const chg=f=>f.tchg==null?'':`<b class="${f.tchg>=0?'up':'dn'}">${f.tchg>=0?'+':''}${f.tchg.toFixed(1)}%</b>`;
+const li=(f,extra)=>`<li><span><a href="#s-${esc(f.k)}">${esc(f.k)}</a><small>${esc(f.n.length>26?f.n.slice(0,26)+'…':f.n)}</small></span><span style="text-align:right">${extra}</span></li>`;
+function home(){
+ $('upd').textContent=`갱신 ${D.updated} (한국 시간) · 주가 ${D.open?'미국 장중':'본장 종가'} 기준`;
+ const mv=F.filter(f=>f.tchg!=null).sort((a,b)=>b.tabs-a.tabs).slice(0,6);
+ const am=F.filter(f=>f.al>=2).sort((a,b)=>b.al-a.al||b.acc.n-a.acc.n).slice(0,6);
+ const sh=F.filter(f=>f.pl>=2).sort((a,b)=>b.ps-a.ps).slice(0,6);
+ const st=D.items.filter(i=>i.p!=null&&Math.abs(i.p)>=2&&i.sm).slice(0,6);
+ const box=(t,list,empty)=>`<div class="sec"><h2>${t}</h2><ol>${list||`<li class="mut">${empty}</li>`}</ol></div>`;
+ $('hl').innerHTML=box('오늘 많이 움직인 종목',mv.map(f=>li(f,chg(f)+`<small>${esc(f.tlab||'')}</small>`)).join(''),'주가 데이터가 없어요.')
+  +box('매집 신호',am.map(f=>li(f,ac(f)+`<small>큰 체결 ${f.acc.n}건 · ${nf(f.acc.sum)}주</small>`)).join(''),'지금은 매집 신호가 없어요.')
+  +box('공매도 몰림 신호',sh.map(f=>li(f,`<span class="sig s${f.pl}">${SL[f.pl]}</span><small>${f.ps}점</small>`)).join(''),'해당 종목이 없어요.')
+  +box('강한 호재·악재 공시',st.map(i=>li(BY[i.k]||{k:i.k,n:i.c},pb(i.p,false)+`<small>${fd(i.d)}</small>`)).join(''),'최근 강한 공시가 없어요.');
+}
+function find(v){v=String(v||'').trim();if(!v)return null;const u=v.toUpperCase();return BY[u]||F.find(f=>f.n.toLowerCase().includes(v.toLowerCase()))}
+function card(f,v){
+ if(!f){$('card').innerHTML=v?`<p class="mut" style="margin-top:18px">'${esc(v)}'는 스톡시 대상 종목에 없어요. 시총이 1억 달러를 넘었거나, 나스닥 상장 목록에 없거나, 시총 정보가 없을 수 있어요.</p>`:'<p class="mut" style="margin-top:18px">티커나 회사 이름을 넣어 보세요.</p>';return}
+ const a=f.acc,fl=(byCik[f.cik]||[]).map(i=>item(i,false)).join('');
+ const accb=a?`<div class="accb${f.al>=2?'':' none'}"><b>${f.al>=2?AL[f.al]:'큰 정수 체결 '+a.n+'건 (아직 매집 신호 기준 미만)'}</b>
+  <div class="mut">1만 주 이상 천 주 단위 체결 ${a.n}건 · 합계 ${a.sum.toLocaleString()}주 · 직전보다 같거나 높은 가격 ${a.up}% · 같은 크기 ${a.rep[0].toLocaleString()}주 ${a.rep[1]}번 · 체결 ${a.all}건 중 · ${esc(a.at)}</div>
+  <table class="tt"><tr><th>시각</th><th>가격</th><th>주수</th></tr>${a.ex.map(x=>`<tr><td>${esc(x[0])}</td><td>${px(x[1])}</td><td>${x[2].toLocaleString()}</td></tr>`).join('')}</table></div>`
+  :`<div class="accb none"><b>매집 신호 없음</b><div class="mut">${f.tabs!=null?'갱신 시점 체결에서 큰 정수 체결을 찾지 못했거나, 오늘 많이 움직인 상위 200개에 들지 않아 확인하지 않았어요.':'주가 데이터가 없어 확인하지 않았어요.'}</div></div>`;
+ $('card').innerHTML=`<div class="card"><div class="ch"><div><div class="tk2">${esc(f.k)}</div><div class="mut">${esc(f.n)}${f.s?` · <b class="dn">나스닥 지정: ${esc(f.s)}</b>`:''}</div></div>
+  <div style="text-align:right"><div class="big ${f.tchg>=0?'up':'dn'}">${f.tchg!=null?(f.tchg>=0?'+':'')+f.tchg.toFixed(1)+'%':'–'}</div><div class="mut">${px(f.tpx)} · ${esc(f.tlab||'주가 데이터 없음')}${f.drng!=null&&!D.open?` · 일중 변동폭 ${f.drng.toFixed(0)}%`:''}</div></div></div>
+  <div class="mut" style="margin-top:6px">실시간이 아니라 ${esc(D.updated)} (한국 시간) 갱신 기준이에요.</div>
+  ${accb}
+  <div class="cg">
+   <div><b>시총</b><span class="v2">${usd(f.cap)}</span><div class="mut">${f.src==='cap'?'오늘':'유통시총 '+ym(f.cd)}</div></div>
+   <div><b>현금</b><span class="v2">${usd(f.cash)}</span><div class="mut">${f.cashp!=null?`시총의 ${Math.round(f.cashp)}% · `:''}${f.cashd?ym(f.cashd):'데이터 없음'}</div></div>
+   <div><b>워런트</b><span class="v2">${f.warp!=null?Math.round(f.warp)+'%':'–'}</span><div class="mut">${f.warp!=null?nf(f.war)+'주 · '+ym(f.ward):'신고 데이터 없음'}${f.nw?` · 최근 공시 +${nf(f.nw)}주`:''}</div></div>
+   <div><b>공매도 잔고</b><span class="v2">${f.sipct!=null?f.sipct.toFixed(1)+'%':'–'}</span><div class="mut">${f.si!=null?md(f.sid)+' 기준':'데이터 없음'}${f.sr!=null?` · 거래 비율 ${Math.round(f.sr)}%`:''}</div></div>
+   <div><b>공매도 몰림 신호</b><span class="v2">${f.pl?SL[f.pl]:'해당 없음'}</span><div class="mut">${f.pl?esc(f.pr.join(' · ')):''}</div></div>
+   <div><b>호재·악재</b><span class="v2">${f.nf?`악재 ${f.neg||0} · 호재 ${f.pos||0}`:'공시 없음'}</span><div class="mut">최근 ${D.days}일</div></div>
+  </div>
+  <div class="sec"><h2>최근 공시</h2>${fl?`<ul class="fl">${fl}</ul>`:`<p class="mut">최근 ${D.days}일 동안 공시가 없어요.</p>`}
+  <p class="mut"><a href="https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=${esc(f.cik)}" target="_blank" rel="noopener">SEC 공시 전체 보기</a></p></div></div>`;
+}
+const go=v=>{const f=find(v);location.hash=f?'s-'+f.k:'search';if(!f)card(null,v)};
+$('hs').addEventListener('submit',e=>{e.preventDefault();go($('hq').value)});
+$('ss').addEventListener('submit',e=>{e.preventDefault();go($('sq').value)});
+$('howto').appendChild($('how'));
+function route(){
+ const h=location.hash.replace('#','')||'home';let v=h.startsWith('s-')?'search':h;
+ if(!['home','search','list','news','pro'].includes(v))v='home';
+ document.querySelectorAll('[data-v]').forEach(s=>s.hidden=s.dataset.v!==v);
+ document.querySelectorAll('#nav a').forEach(a=>a.getAttribute('href')==='#'+v?a.setAttribute('aria-current','page'):a.removeAttribute('aria-current'));
+ if(h.startsWith('s-')){const f=BY[h.slice(2).toUpperCase()];$('sq').value=f?f.k:'';card(f,h.slice(2))}else if(v==='search'&&!$('card').innerHTML)card(null,'');
+ scrollTo(0,0);
+}
+addEventListener('hashchange',route);
 $('pp').textContent=D.pro.price;
 $('pbtn').innerHTML=D.pro.url?`<a class="pb2" href="${esc(D.pro.url)}" target="_blank" rel="noopener">Pro 신청하기</a>`:'<span class="pb2" aria-disabled="true">준비 중이에요</span>';
-head();table();feed();
+head();table();feed();home();route();
 }
 </script></body></html>
 """
