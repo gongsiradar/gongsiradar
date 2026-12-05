@@ -282,7 +282,7 @@ def universe():
 
 # ───────── 재무 지표 (현금·주식수·워런트) ─────────
 def fundamentals(firms):
-    print("2/7 현금·주식 수·워런트 재무 데이터를 받는 중...")
+    print("2/7 현금·주식 수·워런트·실적 재무 데이터를 받는 중...")
     ciks, q = set(firms), quarters(7)
     y = datetime.now().year
     cash = latest([("us-gaap", "CashAndCashEquivalentsAtCarryingValue", "USD")] +
@@ -296,7 +296,31 @@ def fundamentals(firms):
     ocf = latest([("us-gaap", "NetCashProvidedByUsedInOperatingActivities", "USD")] +
                  [("ifrs-full", "CashFlowsFromUsedInOperatingActivities", u) for u in FX],
                  [f"CY{y - 1}", f"CY{y - 2}"], ciks)
+    yrs = [f"CY{y - 1}", f"CY{y - 2}"]
+    ni = latest([("us-gaap", "NetIncomeLoss", "USD")] + [("ifrs-full", "ProfitLoss", u) for u in FX], yrs, ciks)
+    rev = latest([("us-gaap", "Revenues", "USD"), ("us-gaap", "RevenueFromContractWithCustomerExcludingAssessedTax", "USD")] +
+                 [("ifrs-full", "Revenue", u) for u in FX], yrs, ciks)
+    eq = latest([("us-gaap", "StockholdersEquity", "USD")] + [("ifrs-full", "Equity", u) for u in FX], q[:5], ciks)
+    usd = lambda t: t[0] / FX.get(t[2], 1)
     for c, f in firms.items():
+        cap = f["cap"]
+        if c in ni:
+            f["ni"], f["nid"] = usd(ni[c]), ni[c][1]
+            if f["ni"] > 0:
+                f["per"] = cap / f["ni"]
+            else:
+                f["perx"] = "적자"
+        if c in rev and rev[c][0] > 0:
+            f["rev"], f["revd"] = usd(rev[c]), rev[c][1]
+            f["psr"] = cap / f["rev"]
+        if c in eq:
+            f["eq"], f["eqd"] = usd(eq[c]), eq[c][1]
+            if f["eq"] > 0:
+                f["pbr"] = cap / f["eq"]
+                if f.get("ni") is not None:
+                    f["roe"] = f["ni"] / f["eq"] * 100
+            else:
+                f["pbrx"] = "자본잠식"
         if c in cash:
             v, end, unit = cash[c]
             f["cash"], f["cashd"] = v / FX.get(unit, 1), end
@@ -693,9 +717,14 @@ SEC_WORKERS = 6  # SEC 요청을 겹쳐 받을 개수 (속도 제한은 fetch �
 
 
 def _meta_one(cik):
-    out = {}
+    out, info = {}, {}
     try:
         d = json.loads(fetch(f"https://data.sec.gov/submissions/CIK{int(cik):010d}.json", timeout=20))
+        web = (d.get("website") or d.get("investorWebsite") or "").strip()
+        if web:
+            info["web"] = re.sub(r"^https?://", "", web, flags=re.I).split("/")[0].lower()
+        if d.get("sicDescription"):
+            info["ind"] = d["sicDescription"]
         rec = d.get("filings", {}).get("recent", {})
         accs = rec.get("accessionNumber", [])
         its = rec.get("items") or [""] * len(accs)
@@ -704,19 +733,20 @@ def _meta_one(cik):
             out[acc] = (it or "", doc or "")
     except Exception:
         pass
-    return out
+    return out, info
 
 
-def filing_meta(rows):
-    """공시별 8-K 항목 번호와 본문 문서 이름 {접수번호: (항목, 문서)}"""
+def filing_meta(firms, rows):
+    """모든 대상 기업의 SEC 등록 정보: 공시별 8-K 항목·본문 문서 이름, 회사 홈페이지·업종"""
     from concurrent.futures import ThreadPoolExecutor
-    ciks = sorted({r["cik"] for r in rows if r["form"] in DOC_FORMS or r["form"].startswith("8-K")})[:MAX_ITEM_LOOKUPS]
-    print(f"6/7 공시 세부 정보를 확인하는 중 ({len(ciks):,}곳)...")
+    ciks = sorted(firms)
+    print(f"6/7 기업 등록 정보와 공시 세부 정보를 확인하는 중 ({len(ciks):,}곳)...")
     meta = {}
     with ThreadPoolExecutor(max_workers=SEC_WORKERS) as pool:
-        for n, part in enumerate(pool.map(_meta_one, ciks), 1):
+        for n, (c, (part, info)) in enumerate(zip(ciks, pool.map(_meta_one, ciks)), 1):
             meta.update(part)
-            if n % 25 == 0:
+            firms[c].update(info)
+            if n % 200 == 0:
                 print(f"    {n:,}/{len(ciks):,}")
     return meta
 
@@ -1131,6 +1161,8 @@ def report(data):
     print("── 점검 요약 ──")
     print(f"기업 {len(F):,} · 현금 {cov('cash')} · 워런트 {cov('warp')} · 공매도 잔고 {cov('sipct')} · "
           f"거래 비율 {cov('sr')} · 오늘 변동 {cov('tchg')} · 몰림 신호 높음 {sum(1 for f in F if f.get('pl') == 3)}")
+    print(f"가치 지표: PER {cov('per')}(적자 {cov('perx')}) · PBR {cov('pbr')}(자본잠식 {cov('pbrx')}) · PSR {cov('psr')} · "
+          f"ROE {cov('roe')} · 홈페이지 {cov('web')} · 업종 {cov('ind')}")
     read = [i for i in I if i.get("sm")]
     miss = [i for i in read if i["sm"].startswith("눈에 띄는")]
     c = Counter(i["p"] for i in I if i.get("p") is not None)
@@ -1165,7 +1197,7 @@ def main():
         sdays = short_volume(firms)
         si_date = short_interest(firms)
         filings = [f for f in daily_filings(DAYS) if f["cik"] in firms]
-        meta = filing_meta(filings)
+        meta = filing_meta(firms, filings)
         texts = read_filings(filings, meta)
     except Exception as e:
         print("오류가 났어요:", e)
@@ -1280,6 +1312,9 @@ tr.r{cursor:pointer}tr.r:hover td{background:var(--soft)}tr.open td{background:v
 td .v{font:800 17px Archivo,system-ui,sans-serif;font-stretch:112%;white-space:nowrap;font-variant-numeric:tabular-nums}
 td .v.hot{color:var(--red)}td .v.up{color:var(--pos)}td .v.dn{color:var(--red)}td small{display:block;color:var(--mut);font-size:12px;line-height:1.35}
 td .tk{font:800 16px Archivo,system-ui,sans-serif;font-stretch:112%}
+.nm{display:flex;gap:10px;align-items:flex-start}.lg{position:relative;flex:0 0 32px;width:32px;height:32px;display:grid;place-items:center;font:800 15px Archivo,system-ui,sans-serif;color:#fff;background:hsl(var(--h) 55% 42%);overflow:hidden}
+.lg img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;padding:3px;opacity:0}.lg img.ok{opacity:1;background:#fff}.lg.big2{flex-basis:56px;width:56px;height:56px;font-size:26px}
+.mut2{color:var(--mut);font-size:14px}
 td.sum{max-width:20em}
 .st{display:block;color:var(--red);font-size:12px;font-weight:800}
 .up{color:var(--pos)}.dn{color:var(--red)}
@@ -1375,15 +1410,12 @@ footer{background:var(--ink);color:var(--bg)}footer p{margin:0 0 8px;font-size:1
   <div style="margin-top:8px" id="leg"></div></div>
 </div>
 <div class="ctl">
+ <span id="mode" style="display:flex;gap:6px"></span>
  <input id="q" type="search" placeholder="티커나 회사 이름" aria-label="검색" autocomplete="off">
  <button class="chip" id="fn" aria-pressed="false">최근 공시 있는 기업만</button>
  <span class="mut" id="cnt"></span>
 </div>
-<div class="scroll"><table>
- <thead><tr>
-  <th data-s="k">종목</th><th data-s="cap">시총</th><th data-s="tabs">오늘 변동</th><th data-s="cashp">현금 (시총 대비)</th>
-  <th data-s="warp">워런트</th><th data-s="sipct">공매도</th><th data-s="ps">몰림 신호</th><th data-s="sg">호재·악재</th>
- </tr></thead><tbody id="tb"></tbody></table></div>
+<div class="scroll"><table><thead><tr id="thr"></tr></thead><tbody id="tb"></tbody></table></div>
 <div class="pg" id="pg"></div>
 <div id="howto"></div>
 </section>
@@ -1400,6 +1432,7 @@ footer{background:var(--ink);color:var(--bg)}footer p{margin:0 0 8px;font-size:1
 <p class="mut" style="margin:0 0 6px"><b>매집 신호 (베타)</b>는 미국 장중 30분마다, 오늘 많이 움직인 상위 200개 종목의 지난 30분 체결(nasdaq.com, 나스닥 거래소 체결만)을 확인해요. 1만 주 이상이면서 천 주 단위로 딱 떨어지는 큰 체결이 3번 이상이고 3분의 2 이상이 직전 체결가보다 같거나 높은 가격이면 "매집 신호", 6번 이상이거나 같은 크기가 3번 이상 반복되면 "강한 매집 신호"예요. 종목 카드에서 오늘의 30분 칸별 기록을 볼 수 있어요. 누가 샀는지는 알 수 없고, 다른 거래소·장외 체결은 빠져 있으며, GitHub 자동 실행이 몇 분~수십 분 늦게 돌 수 있어요.</p>
 <p class="mut" style="margin:0 0 6px"><b>공시 신호</b>는 8-K·6-K 본문과 보도자료에서 "주식병합", "증자", "상장요건 미달·회복", "FDA 승인", "수주" 같은 표현을 찾아 만든 자동 요약이에요. <b>호재·악재 강도</b>는 내용의 종류에 규모를 더해 7단계로 정해요. 조달 금액이 시총의 몇 %인지, 주식 수가 얼마나 늘 수 있는지, 계약·자사주 매입 금액이 시총의 몇 %인지를 따지고, 공시마다 강도 근거를 적어 둬요. 호재·악재는 그런 내용이 보통 기존 주주에게 어떤 의미인지를 뜻하고, 주가 방향 예측이 아니에요. 보도자료 끝의 면책 문구는 읽지 않지만, 문장을 잘못 읽을 수 있으니 원문을 꼭 확인하세요.</p>
 <p class="mut" style="margin:0 0 6px"><b>오늘 변동</b>은 미국 장중에 갱신되면 그 시각 가격의 등락률이고, 장 마감 뒤나 주말에는 마지막 거래일 본장 종가 기준 등락률이에요. 일중 변동폭은 그날 최고가와 최저가 차이를 전날 종가로 나눈 값이에요. 장중 가격은 몇 분 늦을 수 있어요.</p>
+<p class="mut" style="margin:0 0 6px"><b>PER·PBR·PSR·ROE</b>는 SEC 재무 데이터(XBRL)의 최근 연간 순이익·매출과 최근 분기말 자본을 오늘 시가총액과 나눠 계산해요. PER = 시총 ÷ 순이익(적자면 "적자"), PBR = 시총 ÷ 자본(자본이 마이너스면 "자본잠식"), PSR = 시총 ÷ 매출, ROE = 순이익 ÷ 자본이에요. 해외 기업은 대략 환율로 달러 환산했고, 회사가 데이터로 신고하지 않았으면 비어 있어요. 회사 마크는 SEC에 등록된 홈페이지의 아이콘이고, 없으면 티커 글자로 대신해요.</p>
 <p class="mut" style="margin:0 0 6px"><b>시총</b>은 나스닥 사이트의 그날 값이에요. 없으면 기업이 신고한 유통시총(public float)으로 대신하고 날짜를 적어요. <b>현금</b>은 가장 최근 재무제표의 현금 및 현금성자산이에요.</p>
 <p class="mut" style="margin:0 0 6px"><b>워런트</b>는 재무 데이터(XBRL)로 신고한 미행사 워런트 합계를 발행주식 수로 나눈 값이에요. 그 뒤 증자 공시에서 새 워런트를 찾으면 "최근 공시"로 따로 적어요. 종류별로만 신고한 기업은 빠지거나 적게 나올 수 있어요.</p>
 <p class="mut" style="margin:0 0 6px"><b>공매도 잔고</b>는 FINRA가 한 달에 두 번 공개하는 공식 숫자로, 기준일로부터 1~2주 늦게 나와요. <b>거래 비율</b>은 최근 거래일 동안 FINRA에 보고된 거래량 중 공매도 비중이고 잔고와는 다른 숫자예요.</p>
@@ -1448,27 +1481,34 @@ function rows(){const s=q.trim().toLowerCase();
  let r=F.filter(f=>(!s||f.k.toLowerCase().includes(s)||f.n.toLowerCase().includes(s))&&(!fig||hot[fig](f))&&(!onlyN||f.nf));
  return r.sort((a,b)=>{const x=a[sk],y=b[sk];if(x==null&&y==null)return 0;if(x==null)return 1;if(y==null)return -1;return(typeof x==='string'?x.localeCompare(y):x-y)*sd});
 }
-function cell(f){
- const vol=f.tchg!=null?`<span class="v ${f.tchg>=0?'up':'dn'}">${f.tchg>=0?'+':''}${f.tchg.toFixed(1)}%</span><small>${px(f.tpx)} · ${esc(f.tlab)}</small>${f.drng!=null&&!D.open?`<small>일중 변동폭 ${f.drng.toFixed(0)}%</small>`:''}`:'<span class="v">–</span><small>주가 데이터 없음</small>';
- const war=f.warp!=null?`<span class="v${f.warp>=T.war?' hot':''}">${Math.round(f.warp)}%</span><small>${nf(f.war)}주${f.wpx?` · 행사가 $${(+f.wpx).toFixed(2)}`:''} · ${ym(f.ward)}</small>`:'<span class="v">–</span><small>신고 데이터 없음</small>';
- const nw=f.nw?`<small class="dn">+ 최근 공시 ${nf(f.nw)}주 (${md(f.nwd)})</small>`:'';
- const si=f.sipct!=null?`<span class="v${f.sipct>=T.si?' hot':''}">${f.sipct.toFixed(1)}%</span><small>잔고 · ${md(f.sid)} 기준${f.sich!=null?` · ${f.sich>=0?'+':''}${Math.round(f.sich)}%`:''}</small>`:f.si!=null?`<span class="v">${nf(f.si)}주</span><small>잔고 · ${md(f.sid)} 기준</small>`:'<span class="v">–</span><small>잔고 데이터 없음</small>';
- const sr=f.sr!=null?`<small>거래 비율 ${Math.round(f.sr)}%${f.srp!=null?` (전 ${Math.round(f.srp)}%)`:''}</small>`:'';
- const sg=f.nf?`${f.worst<0?pb(f.worst):''}${f.best>0?pb(f.best):''}${!(f.worst<0)&&!(f.best>0)?`<small>공시 ${f.nf}건</small>`:`<small>악재 ${f.neg||0} · 호재 ${f.pos||0} · 공시 ${f.nf}건</small>`}${f.ls?`<small>${esc(f.ls.length>80?f.ls.slice(0,80)+'…':f.ls)}</small>`:''}`:'<small>최근 공시 없음</small>';
- return `<td><span class="tk">${esc(f.k)}</span> <small>${esc(f.n)}</small>${f.s?`<span class="st">나스닥 지정: ${esc(f.s)}</span>`:''}</td>
- <td data-l="시총"><span class="v">${usd(f.cap)}</span><small>${f.src==='cap'?'오늘':'유통시총 '+ym(f.cd)}</small></td>
- <td data-l="오늘 변동">${vol}${ac(f)}</td>
- <td data-l="현금"><span class="v">${usd(f.cash)}</span><small>${f.cashp!=null?`시총의 ${Math.round(f.cashp)}% · `:''}${f.cashd?ym(f.cashd):'데이터 없음'}${f.fx?` · ${esc(f.fx)} 환산`:''}</small></td>
- <td data-l="워런트">${war}${nw}</td>
- <td data-l="공매도">${si}${sr}</td>
- <td data-l="몰림 신호">${f.pl?`<span class="sig s${f.pl}">${SL[f.pl]}</span><small>${esc(f.pr[0])}${f.pr.length>1?` 외 ${f.pr.length-1}개`:''}</small>`:'<small>해당 없음</small>'}</td>
- <td data-l="호재·악재" class="sum">${sg}</td>`;
-}
+const hue=k=>{let h=0;for(const c of k)h=(h*31+c.charCodeAt(0))%360;return h};
+const logo=f=>`<span class="lg" style="--h:${hue(f.k)}">${esc(f.k[0])}${f.web?`<img src="https://www.google.com/s2/favicons?domain=${encodeURIComponent(f.web)}&sz=64" alt="" loading="lazy" onload="if(this.naturalWidth>16)this.classList.add('ok');else this.remove()" onerror="this.remove()">`:''}</span>`;
+const x2=(v,suf)=>v==null?null:`${v>=100?Math.round(v):v>=10?v.toFixed(1):v.toFixed(2)}${suf||''}`;
+const C={
+ k:f=>`<td><div class="nm">${logo(f)}<div><span class="tk">${esc(f.k)}</span> <small>${esc(f.n)}</small>${f.ind?`<small>${esc(f.ind)}</small>`:''}${f.s?`<span class="st">나스닥 지정: ${esc(f.s)}</span>`:''}</div></div></td>`,
+ tpx:f=>`<td data-l="주가"><span class="v">${px(f.tpx)}</span><small>${esc(f.tlab||'')}</small></td>`,
+ tchg:f=>`<td data-l="오늘 변동">${f.tchg!=null?`<span class="v ${f.tchg>=0?'up':'dn'}">${f.tchg>=0?'+':''}${f.tchg.toFixed(1)}%</span>${f.drng!=null&&!D.open?`<small>일중 변동폭 ${f.drng.toFixed(0)}%</small>`:''}`:'<span class="v">–</span>'}${ac(f)}</td>`,
+ cap:f=>`<td data-l="시총"><span class="v">${usd(f.cap)}</span><small>${f.src==='cap'?'오늘':'유통시총 '+ym(f.cd)}</small></td>`,
+ per:f=>`<td data-l="PER"><span class="v">${x2(f.per,'배')||(f.perx?`<span class="mut2">${f.perx}</span>`:'–')}</span><small>${f.nid?'순이익 '+ym(f.nid):''}</small></td>`,
+ pbr:f=>`<td data-l="PBR"><span class="v">${x2(f.pbr,'배')||(f.pbrx?`<span class="mut2 dn">${f.pbrx}</span>`:'–')}</span><small>${f.eqd?'자본 '+ym(f.eqd):''}</small></td>`,
+ psr:f=>`<td data-l="PSR"><span class="v">${x2(f.psr,'배')||'–'}</span><small>${f.revd?'매출 '+ym(f.revd):''}</small></td>`,
+ roe:f=>`<td data-l="ROE"><span class="v ${f.roe!=null?(f.roe>=0?'up':'dn'):''}">${f.roe!=null?(f.roe>0?'+':'')+(Math.abs(f.roe)>=100?Math.round(f.roe):f.roe.toFixed(1))+'%':'–'}</span></td>`,
+ cashp:f=>`<td data-l="현금"><span class="v">${usd(f.cash)}</span><small>${f.cashp!=null?`시총의 ${Math.round(f.cashp)}% · `:''}${f.cashd?ym(f.cashd):'데이터 없음'}${f.fx?` · ${esc(f.fx)} 환산`:''}</small></td>`,
+ warp:f=>`<td data-l="워런트">${f.warp!=null?`<span class="v${f.warp>=T.war?' hot':''}">${Math.round(f.warp)}%</span><small>${nf(f.war)}주${f.wpx?` · 행사가 $${(+f.wpx).toFixed(2)}`:''} · ${ym(f.ward)}</small>`:'<span class="v">–</span><small>신고 데이터 없음</small>'}${f.nw?`<small class="dn">+ 최근 공시 ${nf(f.nw)}주 (${md(f.nwd)})</small>`:''}</td>`,
+ sipct:f=>`<td data-l="공매도">${f.sipct!=null?`<span class="v${f.sipct>=T.si?' hot':''}">${f.sipct.toFixed(1)}%</span><small>잔고 · ${md(f.sid)} 기준${f.sich!=null?` · ${f.sich>=0?'+':''}${Math.round(f.sich)}%`:''}</small>`:f.si!=null?`<span class="v">${nf(f.si)}주</span><small>잔고 · ${md(f.sid)} 기준</small>`:'<span class="v">–</span><small>잔고 데이터 없음</small>'}${f.sr!=null?`<small>거래 비율 ${Math.round(f.sr)}%${f.srp!=null?` (전 ${Math.round(f.srp)}%)`:''}</small>`:''}</td>`,
+ ps:f=>`<td data-l="몰림 신호">${f.pl?`<span class="sig s${f.pl}">${SL[f.pl]}</span><small>${esc(f.pr[0])}${f.pr.length>1?` 외 ${f.pr.length-1}개`:''}</small>`:'<small>해당 없음</small>'}</td>`,
+ sg:f=>`<td data-l="호재·악재" class="sum">${f.nf?`${f.worst<0?pb(f.worst):''}${f.best>0?pb(f.best):''}${!(f.worst<0)&&!(f.best>0)?`<small>공시 ${f.nf}건</small>`:`<small>악재 ${f.neg||0} · 호재 ${f.pos||0} · 공시 ${f.nf}건</small>`}${f.ls?`<small>${esc(f.ls.length>80?f.ls.slice(0,80)+'…':f.ls)}</small>`:''}`:'<small>최근 공시 없음</small>'}</td>`,
+};
+const HD={k:'종목',tpx:'주가',tchg:'오늘 변동',cap:'시총',per:'PER',pbr:'PBR',psr:'PSR',roe:'ROE',cashp:'현금 (시총 대비)',warp:'워런트',sipct:'공매도',ps:'몰림 신호',sg:'호재·악재'};
+const MODES={v:['가치 지표',['k','tpx','tchg','cap','per','pbr','psr','roe']],r:['위험 지표',['k','tchg','cashp','warp','sipct','ps','sg']]};
+let mode='v';
+const cols=()=>MODES[mode][1];
+function cell(f){return cols().map(k=>C[k](f)).join('')}
 function item(i,co){return `<li>${co?`<span class="mut">${fd(i.d)}</span><b class="f">${esc(i.k)}</b><div>`:`<div>${fd(i.d)} · `}${pb(i.p,i.s==='mix')}${tg(i.l,i.w)}<a href="${esc(i.u)}" target="_blank" rel="noopener">${esc(i.t)}</a>${i.sm?`<div class="sm">${esc(i.sm)}</div>`:''}${i.pw&&i.pw.length?`<div class="ez">강도 근거: ${esc(i.pw.join(' · '))}</div>`:''}${i.e&&!i.sm?`<div class="ez">${esc(i.e)}</div>`:''}${co?`<div class="ez">${esc(i.c)}</div>`:''}</div></li>`}
 function detail(f){
  const fl=(byCik[f.cik]||[]).map(i=>item(i,false)).join('');
  const sig=f.pl?`<div class="why"><b>공매도 몰림 신호 ${SL[f.pl]} · ${f.ps}점</b><ul>${f.pr.map(x=>`<li>${esc(x)}</li>`).join('')}</ul></div>`:'';
- return `<tr class="det"><td colspan="8">${sig}<div class="dg">
+ return `<tr class="det"><td colspan="${cols().length}">${sig}<div class="dg">
  <div><b>가격</b>${f.tpx!=null?`${px(f.tpx)} · ${esc(f.tlab)}`:'데이터 없음'}</div>
  <div><b>공매도 잔고</b>${f.si!=null?`${nf(f.si)}주${f.sip!=null?` (직전 ${nf(f.sip)}주)`:''} · ${md(f.sid)} 기준`:'데이터 없음'}</div>
  <div><b>다 갚는 데 걸리는 일수</b>${f.dtc!=null?f.dtc.toFixed(1)+'일':'데이터 없음'}</div>
@@ -1477,9 +1517,11 @@ function detail(f){
  </div>${fl?`<ul class="fl">${fl}</ul>`:`<p class="mut" style="margin:0">최근 ${D.days}일 동안 공시가 없어요.</p>`}</td></tr>`;
 }
 function table(){
+ $('mode').innerHTML=Object.entries(MODES).map(([k,[l]])=>`<button class="chip" data-m="${k}" aria-pressed="${mode===k}">${l}</button>`).join('');
+ $('thr').innerHTML=cols().map(k=>`<th data-s="${k}">${HD[k]}</th>`).join('');
  const r=rows(),pages=Math.max(1,Math.ceil(r.length/PER));page=Math.min(page,pages-1);
  $('cnt').textContent=`${r.length.toLocaleString()}곳`;
- $('tb').innerHTML=r.length?r.slice(page*PER,page*PER+PER).map(f=>`<tr class="r${open===f.cik?' open':''}" data-c="${esc(f.cik)}" tabindex="0">${cell(f)}</tr>${open===f.cik?detail(f):''}`).join(''):`<tr><td colspan="8" class="mut">조건에 맞는 기업이 없어요.${q?' 시총이 기준을 넘었거나 나스닥 목록에 없을 수 있어요.':''}</td></tr>`;
+ $('tb').innerHTML=r.length?r.slice(page*PER,page*PER+PER).map(f=>`<tr class="r${open===f.cik?' open':''}" data-c="${esc(f.cik)}" tabindex="0">${cell(f)}</tr>${open===f.cik?detail(f):''}`).join(''):`<tr><td colspan="${cols().length}" class="mut">조건에 맞는 기업이 없어요.${q?' 시총이 기준을 넘었거나 나스닥 목록에 없을 수 있어요.':''}</td></tr>`;
  $('pg').innerHTML=pages>1?`<button class="chip" data-p="-1" ${page?'':'disabled'}>이전</button><span class="mut">${page+1} / ${pages}</span><button class="chip" data-p="1" ${page<pages-1?'':'disabled'}>다음</button>`:'';
  document.querySelectorAll('th').forEach(th=>th.dataset.s===sk?th.setAttribute('aria-sort',sd>0?'ascending':'descending'):th.removeAttribute('aria-sort'));
 }
@@ -1490,9 +1532,10 @@ function feed(){
 }
 $('figs').addEventListener('click',e=>{const b=e.target.closest('[data-f]');if(b){fig=fig===b.dataset.f?'':b.dataset.f;page=0;head();table()}});
 $('q').addEventListener('input',e=>{q=e.target.value;page=0;table()});
+$('mode').addEventListener('click',e=>{const b=e.target.closest('[data-m]');if(b){mode=b.dataset.m;if(!cols().includes(sk)){sk='cap';sd=1}open=null;table()}});
 $('fn').addEventListener('click',e=>{onlyN=!onlyN;e.currentTarget.setAttribute('aria-pressed',onlyN);page=0;table()});
 $('ff').addEventListener('click',e=>{const b=e.target.closest('[data-s]');if(b){ff=b.dataset.s;feed()}});
-document.querySelector('thead').addEventListener('click',e=>{const th=e.target.closest('th');if(!th)return;const k=th.dataset.s;if(k===sk)sd=-sd;else{sk=k;sd=['k','cap','sg'].includes(k)?1:-1}page=0;table()});
+document.querySelector('thead').addEventListener('click',e=>{const th=e.target.closest('th');if(!th)return;const k=th.dataset.s;if(k===sk)sd=-sd;else{sk=k;sd=['k','cap','sg','per','pbr','psr','tpx'].includes(k)?1:-1}page=0;table()});
 $('pg').addEventListener('click',e=>{const b=e.target.closest('[data-p]');if(b){page+=+b.dataset.p;table();scrollTo({top:$('tb').getBoundingClientRect().top+scrollY-120})}});
 const tog=e=>{const tr=e.target.closest('tr.r');if(!tr||e.target.closest('a'))return;open=open===tr.dataset.c?null:tr.dataset.c;table()};
 $('tb').addEventListener('click',tog);$('tb').addEventListener('keydown',e=>{if(e.key==='Enter')tog(e)});
@@ -1523,11 +1566,15 @@ function card(f,v){
   ${tl}<div class="mut" style="font-size:12px">칸 색: 초록 진함 = 강한 매집 신호, 초록 테두리 = 매집 신호, 회색 = 큰 체결 적음, 흰색 = 없음 · 오늘 신호 ${f.alday||0}칸</div>
   <table class="tt"><tr><th>시각</th><th>가격</th><th>주수</th></tr>${a.ex.map(x=>`<tr><td>${esc(x[0])}</td><td>${px(x[1])}</td><td>${x[2].toLocaleString()}</td></tr>`).join('')}</table></div>`
   :`<div class="accb none"><b>매집 신호 없음 <span class="mut">(베타)</span></b>${tl}<div class="mut">${ws.length?'확인한 30분 칸에서 큰 정수 체결을 찾지 못했어요.':f.tabs!=null?'오늘 많이 움직인 상위 200개에 들지 않아 확인하지 않았거나, 체결 기록을 받지 못했어요.':'주가 데이터가 없어 확인하지 않았어요.'}</div></div>`;
- $('card').innerHTML=`<div class="card"><div class="ch"><div><div class="tk2">${esc(f.k)}</div><div class="mut">${esc(f.n)}${f.s?` · <b class="dn">나스닥 지정: ${esc(f.s)}</b>`:''}</div></div>
+ $('card').innerHTML=`<div class="card"><div class="ch"><div class="nm">${logo(f).replace('class="lg"','class="lg big2"')}<div><div class="tk2">${esc(f.k)}</div><div class="mut">${esc(f.n)}${f.ind?' · '+esc(f.ind):''}${f.s?` · <b class="dn">나스닥 지정: ${esc(f.s)}</b>`:''}</div></div></div>
   <div style="text-align:right"><div class="big ${f.tchg>=0?'up':'dn'}">${f.tchg!=null?(f.tchg>=0?'+':'')+f.tchg.toFixed(1)+'%':'–'}</div><div class="mut">${px(f.tpx)} · ${esc(f.tlab||'주가 데이터 없음')}${f.drng!=null&&!D.open?` · 일중 변동폭 ${f.drng.toFixed(0)}%`:''}</div></div></div>
   <div class="mut" style="margin-top:6px">실시간이 아니라 ${esc(D.updated)} (한국 시간) 갱신 기준이에요.</div>
   ${accb}
   <div class="cg">
+   <div><b>PER</b><span class="v2">${x2(f.per,'배')||f.perx||'–'}</span><div class="mut">${f.ni!=null?'순이익 '+(f.ni<0?'-':'')+usd(Math.abs(f.ni))+' · '+ym(f.nid):'데이터 없음'}</div></div>
+   <div><b>PBR</b><span class="v2">${x2(f.pbr,'배')||f.pbrx||'–'}</span><div class="mut">${f.eq!=null?'자본 '+(f.eq<0?'-':'')+usd(Math.abs(f.eq))+' · '+ym(f.eqd):'데이터 없음'}</div></div>
+   <div><b>PSR</b><span class="v2">${x2(f.psr,'배')||'–'}</span><div class="mut">${f.rev!=null?'매출 '+usd(f.rev)+' · '+ym(f.revd):'데이터 없음'}</div></div>
+   <div><b>ROE</b><span class="v2">${f.roe!=null?f.roe.toFixed(1)+'%':'–'}</span><div class="mut">최근 연간 순이익 ÷ 자본</div></div>
    <div><b>시총</b><span class="v2">${usd(f.cap)}</span><div class="mut">${f.src==='cap'?'오늘':'유통시총 '+ym(f.cd)}</div></div>
    <div><b>현금</b><span class="v2">${usd(f.cash)}</span><div class="mut">${f.cashp!=null?`시총의 ${Math.round(f.cashp)}% · `:''}${f.cashd?ym(f.cashd):'데이터 없음'}</div></div>
    <div><b>워런트</b><span class="v2">${f.warp!=null?Math.round(f.warp)+'%':'–'}</span><div class="mut">${f.warp!=null?nf(f.war)+'주 · '+ym(f.ward):'신고 데이터 없음'}${f.nw?` · 최근 공시 +${nf(f.nw)}주`:''}</div></div>
