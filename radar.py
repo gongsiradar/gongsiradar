@@ -657,8 +657,9 @@ SIGNALS = [
     (r"minimum bid price|deficiency (letter|notice)|not in compliance with (nasdaq )?listing rule|"
      r"notification (letter )?from the listing qualifications", -2, "상장요건 미달 통지"),
     (r"(received|receipt of|issued) (a |the )?(staff )?delisting determination|determined to delist|"
-     r"(will|would) be suspended at the opening of business|panel (has )?(determined|denied)", -4, "상장폐지 절차"),
+     r"panel (has )?denied|denied the company'?s? request", -4, "상장폐지 절차"),
     (r"panel (has )?granted|granted (the company )?(an |a )?(exception|extension)|"
+     r"grant(ed)? the company'?s? request for (an |a )?(exception|extension)|"
      r"additional (180|one hundred eighty)[- ](calendar[- ])?day", 1, "상장 유지 기한 연장"),
     (r"did not (meet|achieve) (its |the )?primary (efficacy )?endpoint|failed to (meet|achieve) (its |the )?primary", -3, "임상 실패"),
     (r"(met|achieved) (its |the )?primary (efficacy )?endpoint|statistically significant (improvement|reduction)", 3, "임상 성공"),
@@ -727,6 +728,10 @@ SENT = {
 }
 # 핵심을 못 찾았을 때 8-K 항목 번호로 붙이는 기본 문장
 ITEM_SENT = {
+    "3.01": "나스닥 상장 요건과 관련된 통지나 상장 변경을 공시했어요. 어떤 요건인지는 원문에서 확인하세요.",
+    "1.03": "파산 또는 법정관리 절차를 공시했어요.", "4.01": "회계감사 법인이 바뀌었다고 공시했어요.",
+    "4.02": "과거 재무제표를 믿을 수 없다고 공시했어요.", "5.01": "회사 지배권이 바뀌었다고 공시했어요.",
+    "2.04": "빚을 앞당겨 갚아야 하는 사유가 생겼다고 공시했어요.",
     "1.01": "중요한 계약을 맺었다고 공시했어요.", "1.02": "중요한 계약을 끝냈다고 공시했어요.",
     "2.01": "자산 인수나 처분을 마쳤다고 공시했어요.", "2.02": "실적을 발표했어요.",
     "2.03": "새로운 차입·채무가 생겼다고 공시했어요.", "2.05": "사업 정리나 구조조정 비용을 공시했어요.",
