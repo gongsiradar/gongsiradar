@@ -1,0 +1,1142 @@
+# -*- coding: utf-8 -*-
+"""
+공시레이더: 시가총액 1억 달러 미만 나스닥 기업의 공시와 현금·워런트·공매도 지표를 한 페이지로 만들어요.
+
+내 컴퓨터에서 미리보기 (윈도우 PowerShell, 이 파일이 있는 폴더에서):
+  $env:SEC_UA="GongsiRadar 내이메일@gmail.com"
+  py radar.py                 → site\\index.html 이 생겨요
+인터넷 사이트로 매일 자동 갱신하는 방법은 README.md 를 보세요.
+
+출처: SEC EDGAR(공시·재무), FINRA(공매도 거래량), Nasdaq(상장 목록·시가총액)
+"""
+import argparse
+import gzip
+import html as htmllib
+import json
+import os
+import re
+import sys
+import threading
+import time
+import urllib.request
+from datetime import datetime, timedelta, timezone
+
+# ───────── 설정 ─────────
+MAX_CAP = 100_000_000      # 시가총액 기준 (달러)
+DAYS = 7                   # 공시를 모을 기간 (일)
+SHORT_DAYS = 5             # 공매도 비율을 평균할 거래일 수
+SKIP_SPAC = True           # 이름에 Acquisition 이 들어간 스팩은 빼요
+MAX_ITEM_LOOKUPS = 400     # 공시 세부 정보를 확인할 최대 기업 수
+MAX_DOCS = 250             # 본문을 읽고 요약할 최대 공시 수 (최신 순)
+PRICE_DAYS = 20            # 변동성을 계산할 거래일 수
+VOL_HI = 10                # 하루 평균 변동폭이 이 % 이상이면 빨갛게 강조
+FX = {"USD": 1.0, "CNY": 7.1, "HKD": 7.8}  # 달러 환산용 대략 환율 (1달러 = ?)
+# 화면에서 빨갛게 강조할 기준 (투자 판단 기준이 아니에요)
+LOW_RUNWAY, HIGH_WARRANT, HIGH_SHORT = 6, 20, 50
+# 공매도 몰림 신호 점수 기준 (근거를 함께 보여줘요. 예측이나 확률이 아니에요)
+SIG = {"si_hi": 20, "si_mid": 10, "si_jump": 30, "si_up": 10, "dtc": 5, "sv_hi": 60, "sv_rise": 10}
+DILUTE_FORMS = {"424B5", "424B4", "S-1", "S-1/A", "F-1", "F-1/A", "S-3", "S-3/A", "F-3", "F-3/A", "S-3ASR", "D"}
+# ────────────────────────
+
+SCREENER = "https://api.nasdaq.com/api/screener/stocks?tableonly=true&download=true&exchange=NASDAQ"
+NASDAQ_LIST = "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt"
+FINRA = "https://cdn.finra.org/equity/regsho/daily/CNMSshvol{:%Y%m%d}.txt"
+FINRA_SI = "https://cdn.finra.org/equity/otcmarket/biweekly/shrt{:%Y%m%d}.csv"
+HIST = "https://api.nasdaq.com/api/quote/{}/historical?assetclass=stocks&fromdate={}&todate={}&limit=40"
+DOC_FORMS = {"8-K", "8-K/A", "6-K", "6-K/A", "424B5", "424B4"}
+KST = timezone(timedelta(hours=9))
+
+FIN_STATUS = {"D": "상장요건 미달", "E": "보고서 지연", "Q": "파산", "G": "요건 미달·파산",
+              "H": "요건 미달·보고서 지연", "J": "보고서 지연·파산", "K": "요건 미달·지연·파산"}
+SKIP_FORMS = {"3", "4", "5", "3/A", "4/A", "5/A", "144", "144/A", "13F-HR", "13F-HR/A",
+              "SC 13G", "SC 13G/A", "SCHEDULE 13G", "SCHEDULE 13G/A", "CORRESP", "UPLOAD",
+              "LETTER", "N-PX", "X-17A-5", "CERT", "CERTNAS", "CERTNYS"}
+# 단계: 3=확정·발생, 2=예고·우려, 1=참고, 0=해소
+FORM_RULES = {
+    "424B5": (3, "증자 (공모·ATM)"), "424B4": (3, "증자 (공모가 확정)"),
+    "424B3": (1, "증권 설명서"), "424B7": (2, "주주 매도 설명서"),
+    "S-1": (2, "증자 등록 신청"), "S-1/A": (2, "증자 등록 수정"),
+    "F-1": (2, "증자 등록 신청"), "F-1/A": (2, "증자 등록 수정"),
+    "S-3": (2, "선반 등록 (증자 한도)"), "S-3/A": (2, "선반 등록 수정"),
+    "F-3": (2, "선반 등록 (증자 한도)"), "F-3/A": (2, "선반 등록 수정"),
+    "S-3ASR": (2, "선반 등록 (증자 한도)"),
+    "EFFECT": (1, "등록 효력 발생"), "S-8": (1, "직원 주식 보상 등록"),
+    "D": (2, "사모 자금조달 신고"), "D/A": (1, "사모 신고 수정"),
+    "NT 10-K": (2, "연간보고서 지연"), "NT 10-Q": (2, "분기보고서 지연"), "NT 20-F": (2, "연간보고서 지연"),
+    "25-NSE": (3, "상장폐지"), "25": (3, "상장폐지 신청"),
+    "15-12G": (3, "SEC 등록 취소"), "15-12B": (3, "SEC 등록 취소"), "15-15D": (3, "SEC 보고 중단"),
+    "RW": (0, "등록 철회"),
+    "SC 13D": (1, "5% 이상 지분 (경영 참여)"), "SC 13D/A": (1, "5% 이상 지분 변동"),
+    "SCHEDULE 13D": (1, "5% 이상 지분 (경영 참여)"), "SCHEDULE 13D/A": (1, "5% 이상 지분 변동"),
+}
+ITEM_RULES = {
+    "1.03": (3, "파산"), "3.01": (3, "상장요건 미달 통지"), "4.02": (3, "재무제표 신뢰 불가"),
+    "3.02": (3, "주식 발행 (미등록)"), "2.04": (2, "채무 조기상환 사유"), "4.01": (2, "감사인 교체"),
+    "5.01": (2, "경영권 변경"), "3.03": (2, "주주 권리 변경"),
+    "1.01": (1, "중요 계약"), "2.01": (1, "자산 인수·처분"), "2.02": (1, "실적 발표"),
+    "2.03": (1, "채무 발생"), "5.02": (1, "임원 변경"), "5.03": (1, "정관 변경"), "5.07": (1, "주총 결과"),
+}
+FORM_KO = {
+    "8-K": "수시보고", "8-K/A": "수시보고 정정", "10-Q": "분기보고서", "10-K": "연간보고서",
+    "10-K/A": "연간보고서 정정", "10-Q/A": "분기보고서 정정", "6-K": "해외기업 수시보고",
+    "20-F": "해외기업 연간보고서", "DEF 14A": "주총 위임장", "PRE 14A": "주총 위임장 예비",
+    "DEFA14A": "주총 추가 자료",
+}
+EASY = {
+    "증자 (공모·ATM)": "새 주식을 팔아 돈을 모으는 서류예요. ATM이면 시장에서 조금씩 팔 수 있어 주식 수가 늘어나요.",
+    "증자 (공모가 확정)": "공모 가격과 수량이 확정됐어요. 주식 수가 늘어나요.",
+    "주주 매도 설명서": "기존 주주가 보유 주식을 팔 수 있게 등록한 서류예요. 시장에 풀리는 물량이 늘 수 있어요.",
+    "증자 등록 신청": "주식을 새로 발행하려고 SEC에 등록을 신청했어요. 효력이 생기면 증자가 가능해요.",
+    "증자 등록 수정": "증자 등록 서류를 고쳤어요. 공모 조건이 바뀌었을 수 있어요.",
+    "선반 등록 (증자 한도)": "앞으로 일정 금액까지 주식을 팔 수 있게 미리 등록했어요. ATM 증자의 사전 단계예요.",
+    "선반 등록 수정": "증자 한도 등록 서류를 고쳤어요.",
+    "사모 자금조달 신고": "일부 투자자에게 비공개로 주식이나 채권을 팔았다는 신고예요. 희석으로 이어질 수 있어요.",
+    "연간보고서 지연": "연간보고서를 기한 안에 못 낸다고 알렸어요. 계속 늦으면 상장 요건 문제로 이어질 수 있어요.",
+    "분기보고서 지연": "분기보고서를 기한 안에 못 낸다고 알렸어요. 계속 늦으면 상장 요건 문제로 이어질 수 있어요.",
+    "상장폐지": "거래소에서 상장폐지가 진행돼요. 보통 장외시장(OTC)으로 옮겨가요.",
+    "상장폐지 신청": "거래소 상장을 폐지하겠다는 신청이에요. 사유는 원문에서 확인하세요.",
+    "SEC 등록 취소": "SEC 공시 의무를 끝내겠다는 신고예요. 앞으로 공시를 보기 어려워질 수 있어요.",
+    "SEC 보고 중단": "SEC 보고를 중단하겠다는 신고예요.",
+    "상장요건 미달 통지": "거래소로부터 상장 요건(예: 주가 $1 이상) 미달 통지를 받았어요. 기간 안에 회복하지 못하면 상장폐지나 주식병합으로 이어질 수 있어요.",
+    "파산": "파산 절차가 시작됐어요. 기존 주주에게 매우 중대한 사건이에요.",
+    "재무제표 신뢰 불가": "과거 재무제표를 믿을 수 없어 다시 작성해야 한다고 밝혔어요.",
+    "주식 발행 (미등록)": "SEC 등록 없이 특정 투자자에게 주식이나 전환증권을 발행했어요. 희석으로 이어질 수 있어요.",
+    "채무 조기상환 사유": "빚을 앞당겨 갚아야 하는 사유가 생겼어요.",
+    "감사인 교체": "회계감사 법인이 바뀌었어요. 교체 사유를 원문에서 확인하세요.",
+    "경영권 변경": "회사의 지배권이 바뀌었어요.",
+    "주주 권리 변경": "주주의 권리가 바뀌었어요. 주식병합(역분할)일 때도 이 항목으로 나와요.",
+}
+EASY_SOLVED = "앞서 낸 등록이나 신청을 철회했다는 공시예요."
+EASY_INFO = "참고할 만한 공시예요. 자세한 내용은 원문을 확인하세요."
+
+
+# ───────── 네트워크 ─────────
+def ua():
+    v = os.environ.get("SEC_UA", "").strip()
+    if "@" not in v:
+        print("SEC 규칙상 이름과 이메일을 밝혀야 해요. 먼저 실행하세요:")
+        print('  $env:SEC_UA="GongsiRadar 내이메일@gmail.com"')
+        sys.exit(1)
+    return v
+
+
+_sec_lock = threading.Lock()
+_sec_next = [0.0]
+
+
+def _sec_wait():
+    """여러 요청을 동시에 보내도 SEC에는 초당 8회를 넘지 않게 순서대로 출발시켜요."""
+    with _sec_lock:
+        now = time.time()
+        start = max(now, _sec_next[0])
+        _sec_next[0] = start + 0.125
+    if start > now:
+        time.sleep(start - now)
+
+
+def fetch(url, sec=True, timeout=40):
+    """sec=True 면 SEC 규칙대로 이름·이메일을 밝히고 초당 10회 아래로 요청해요."""
+    if sec:
+        _sec_wait()
+    h = {"Accept-Encoding": "gzip"}
+    h["User-Agent"] = ua() if sec else "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
+    if not sec:
+        h["Accept"] = "application/json, text/plain, */*"
+    with urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=timeout) as r:
+        data = r.read()
+        if r.headers.get("Content-Encoding") == "gzip":
+            data = gzip.decompress(data)
+    return data.decode("utf-8", "replace")
+
+
+def quarters(n=7):
+    """현재 분기부터 거꾸로 n개 분기의 '분기말 시점' 이름 (예: CY2026Q3I)"""
+    t = datetime.now()
+    y, q = t.year, (t.month - 1) // 3 + 1
+    out = []
+    for _ in range(n):
+        out.append(f"CY{y}Q{q}I")
+        q -= 1
+        if q == 0:
+            y, q = y - 1, 4
+    return out
+
+
+# ───────── 기업 목록 (시총 필터) ─────────
+def nasdaq_listed():
+    out = {}
+    for line in fetch(NASDAQ_LIST, sec=False).splitlines()[1:]:
+        p = line.split("|")
+        if len(p) >= 5 and not line.startswith("File Creation") and p[3] != "Y":
+            out[p[0].strip()] = p[4].strip()
+    return out
+
+
+def screener():
+    d = json.loads(fetch(SCREENER, sec=False))
+    out = {}
+    for row in (d.get("data") or {}).get("rows") or []:
+        try:
+            cap = float(str(row.get("marketCap") or "0").replace(",", "").replace("$", ""))
+        except ValueError:
+            cap = 0
+        out[str(row.get("symbol", "")).strip().upper()] = cap
+    if len(out) < 500:
+        raise RuntimeError("목록이 너무 짧아요")
+    return out
+
+
+def frame(tax, tag, unit, period):
+    try:
+        url = f"https://data.sec.gov/api/xbrl/frames/{tax}/{tag}/{unit}/{period}.json"
+        return json.loads(fetch(url)).get("data", [])
+    except Exception:
+        return []  # 아직 없는 기간은 건너뛰어요
+
+
+def latest(specs, periods, ciks):
+    """여러 기간 중 가장 최근 값 {cik: (값, 기준일, 단위)}"""
+    out = {}
+    for tax, tag, unit in specs:
+        for per in periods:
+            for p in frame(tax, tag, unit, per):
+                c = str(p.get("cik"))
+                if c in ciks and (c not in out or p["end"] > out[c][1]):
+                    out[c] = (p["val"], p["end"], unit)
+    return out
+
+
+def universe():
+    print("1/7 기업 목록과 시가총액을 받는 중...")
+    tk = json.loads(fetch("https://www.sec.gov/files/company_tickers_exchange.json"))
+    names = {}
+    for row in tk["data"]:
+        r = dict(zip(tk["fields"], row))
+        if r.get("exchange") == "Nasdaq":
+            c = str(r["cik"])
+            names.setdefault(c, (r["name"], []))[1].append(str(r["ticker"]).upper())
+    try:
+        listed = nasdaq_listed()
+        print(f"    나스닥 공식 상장 목록 {len(listed):,}개와 대조")
+    except Exception:
+        listed = None
+        print("    ※ 나스닥 공식 상장 목록을 받지 못해 SEC 거래소 정보만 썼어요")
+    try:
+        caps = screener()
+        print(f"    오늘 시가총액 {len(caps):,}개")
+    except Exception:
+        caps = None
+        print("    ※ 오늘 시가총액을 받지 못해 유통시총(public float)으로 대신했어요 (해외 기업은 빠져요)")
+    floats = latest([("dei", "EntityPublicFloat", "USD")], quarters(8), set(names))
+    today = datetime.now(KST).strftime("%Y-%m-%d")
+    firms = {}
+    for c, (name, tickers) in names.items():
+        cand = [t for t in tickers if listed is None or t in listed]
+        if not cand or (SKIP_SPAC and re.search(r"acquisition", name, re.I)):
+            continue
+        ticker, cap, cd, src = cand[0], None, "", ""
+        if caps is not None:
+            hit = [t for t in cand if caps.get(t, 0) > 0]
+            if hit:
+                ticker, cap, cd, src = hit[0], caps[hit[0]], today, "cap"
+        if cap is None and c in floats:
+            cap, cd, src = floats[c][0], floats[c][1], "float"
+        if not cap or cap <= 0 or cap >= MAX_CAP:
+            continue
+        firms[c] = {"cik": c, "k": ticker, "n": name, "cap": cap, "cd": cd, "src": src,
+                    "s": FIN_STATUS.get(listed.get(ticker, "") if listed else "", "")}
+    return firms
+
+
+# ───────── 재무 지표 (현금·주식수·워런트) ─────────
+def fundamentals(firms):
+    print("2/7 현금·주식 수·워런트 재무 데이터를 받는 중...")
+    ciks, q = set(firms), quarters(7)
+    y = datetime.now().year
+    cash = latest([("us-gaap", "CashAndCashEquivalentsAtCarryingValue", "USD")] +
+                  [("ifrs-full", "CashAndCashEquivalents", u) for u in FX], q, ciks)
+    more = latest([("us-gaap", "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents", "USD")],
+                  q, ciks - set(cash))
+    cash.update(more)
+    shares = latest([("dei", "EntityCommonStockSharesOutstanding", "shares")], q, ciks)
+    war = latest([("us-gaap", "ClassOfWarrantOrRightOutstanding", "shares")], q, ciks)
+    wpx = latest([("us-gaap", "ClassOfWarrantOrRightExercisePriceOfWarrantsOrRights1", "USD-per-shares")], q, ciks)
+    ocf = latest([("us-gaap", "NetCashProvidedByUsedInOperatingActivities", "USD")] +
+                 [("ifrs-full", "CashFlowsFromUsedInOperatingActivities", u) for u in FX],
+                 [f"CY{y - 1}", f"CY{y - 2}"], ciks)
+    for c, f in firms.items():
+        if c in cash:
+            v, end, unit = cash[c]
+            f["cash"], f["cashd"] = v / FX.get(unit, 1), end
+            f["cashp"] = f["cash"] / f["cap"] * 100
+            if unit != "USD":
+                f["fx"] = unit
+        if c in ocf:
+            o = ocf[c][0] / FX.get(ocf[c][2], 1)
+            f["ocf"], f["ocfd"] = o, ocf[c][1]
+            if "cash" in f:
+                f["run"] = -1 if o >= 0 else f["cash"] / (-o / 12)  # -1 = 영업현금흐름 흑자
+        if c in shares:
+            f["sh"], f["shd"] = shares[c][0], shares[c][1]
+        if c in war:
+            f["war"], f["ward"] = war[c][0], war[c][1]
+            if f.get("sh"):
+                f["warp"] = war[c][0] / f["sh"] * 100
+        if c in wpx:
+            f["wpx"] = wpx[c][0]
+
+
+# ───────── 공매도 거래 비율 (FINRA) ─────────
+def short_volume(firms):
+    print("4/7 FINRA 공매도 거래량을 받는 중...")
+    want = {f["k"]: f for f in firms.values()}
+    per_day, days = [], []  # 최근 거래일부터 [ {티커: (공매도, 전체)} ]
+    d = datetime.now()
+    for _ in range(25):
+        if len(days) >= SHORT_DAYS * 2:  # 최근 5일과 그 전 5일을 비교해요
+            break
+        if d.weekday() < 5:
+            try:
+                text = fetch(FINRA.format(d), sec=False)
+                day = {}
+                for line in text.splitlines()[1:]:
+                    p = line.split("|")
+                    if len(p) >= 5 and p[1] in want:
+                        day[p[1]] = (float(p[2] or 0), float(p[4] or 0))
+                per_day.append(day)
+                days.append(d.strftime("%Y-%m-%d"))
+            except Exception:
+                pass  # 휴장일이거나 아직 안 올라온 날
+        d -= timedelta(days=1)
+
+    def ratio(chunk, k):
+        sv = sum(x[k][0] for x in chunk if k in x)
+        tv = sum(x[k][1] for x in chunk if k in x)
+        return (sv / tv * 100, tv / len(chunk)) if tv > 0 else (None, None)
+
+    recent, prior = per_day[:SHORT_DAYS], per_day[SHORT_DAYS:]
+    for k, f in want.items():
+        if recent:
+            r, tv = ratio(recent, k)
+            if r is not None:
+                f["sr"], f["tv"] = r, tv
+        if prior:
+            r, _ = ratio(prior, k)
+            if r is not None:
+                f["srp"] = r
+    return days[:SHORT_DAYS]
+
+
+def _pf(v):
+    try:
+        return float(str(v).replace("$", "").replace(",", "").strip())
+    except ValueError:
+        return None
+
+
+PRICE_WORKERS = 8   # 주가를 동시에 받을 개수
+PRICE_TIMEOUT = 12  # 응답을 기다릴 최대 초
+
+
+def one_price(ticker, start, end):
+    """한 종목의 최근 주가로 변동성을 계산해요. 실패하면 None."""
+    try:
+        d = json.loads(fetch(HIST.format(ticker, f"{start:%Y-%m-%d}", f"{end:%Y-%m-%d}"),
+                             sec=False, timeout=PRICE_TIMEOUT))
+    except Exception:
+        return None
+    pts = []
+    for r in ((d.get("data") or {}).get("tradesTable") or {}).get("rows") or []:
+        c = _pf(r.get("close"))
+        if c:
+            pts.append((r.get("date", ""), c, _pf(r.get("high")) or c, _pf(r.get("low")) or c))
+    pts = pts[:PRICE_DAYS + 1]  # 최신 날짜부터 와요
+    if len(pts) < 6:
+        return None
+    closes = [p[1] for p in pts][::-1]
+    rets = [b / a - 1 for a, b in zip(closes, closes[1:]) if a > 0]
+    if len(rets) < 3:
+        return None
+    m = sum(rets) / len(rets)
+    sd = (sum((x - m) ** 2 for x in rets) / (len(rets) - 1)) ** 0.5
+    return {"vol": sd * 100, "chg": (closes[-1] / closes[0] - 1) * 100, "px": closes[-1], "pxd": pts[0][0],
+            "hi": max(p[2] for p in pts), "lo": min(p[3] for p in pts), "vd": len(rets)}
+
+
+def prices(firms, folder):
+    """nasdaq.com 과거 주가로 최근 20거래일 변동성을 계산해요. 동시에 여러 개 받고, 오늘 받은 건 저장해 둬요."""
+    from concurrent.futures import ThreadPoolExecutor
+    path = os.path.join(folder, "price_cache.json")
+    today = datetime.now(KST).strftime("%Y-%m-%d")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            cache = json.load(fh)
+        if cache.get("day") != today:
+            cache = {}
+    except Exception:
+        cache = {}
+    got = cache.get("p", {})
+    todo = [f["k"] for f in firms.values() if f["k"] not in got]
+    print(f"3/7 최근 주가를 받는 중 (새로 받을 곳 {len(todo):,}곳, 오늘 저장된 곳 {len(got):,}곳)...")
+    end = datetime.now()
+    start = end - timedelta(days=45)
+    ok = 0
+    with ThreadPoolExecutor(max_workers=PRICE_WORKERS) as pool:
+        probe = todo[:15]  # 처음 15개가 모두 실패하면 접속이 막힌 것으로 보고 건너뛰어요
+        for k, r in zip(probe, pool.map(lambda t: one_price(t, start, end), probe)):
+            if r:
+                got[k], ok = r, ok + 1
+        if probe and ok == 0:
+            print("    ※ 주가를 받지 못했어요. nasdaq.com 접속이 막혔을 수 있어요 (변동성 없이 계속해요)")
+        else:
+            rest = todo[15:]
+            for n, (k, r) in enumerate(zip(rest, pool.map(lambda t: one_price(t, start, end), rest)), 1):
+                if r:
+                    got[k], ok = r, ok + 1
+                if n % 50 == 0:
+                    print(f"    {n + len(probe):,}/{len(todo):,}")
+    for f in firms.values():
+        if f["k"] in got:
+            f.update(got[f["k"]])
+    try:
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump({"day": today, "p": got}, fh)
+    except Exception:
+        pass
+    print(f"    주가 {sum(1 for f in firms.values() if 'vol' in f):,}곳 확인")
+
+
+def short_interest(firms):
+    """FINRA 공식 공매도 잔고 (한 달에 두 번, 기준일로부터 약 7영업일 뒤 공개)"""
+    print("    FINRA 공매도 잔고를 찾는 중...")
+    want = {f["k"]: f for f in firms.values()}
+    d, text, date = datetime.now(), None, None
+    for _ in range(50):  # 가장 최근 파일을 날짜를 거슬러 가며 찾아요
+        if d.weekday() < 5:
+            try:
+                text, date = fetch(FINRA_SI.format(d), sec=False), d.strftime("%Y-%m-%d")
+                break
+            except Exception:
+                pass
+        d -= timedelta(days=1)
+    if not text:
+        print("    ※ 공매도 잔고 파일을 찾지 못했어요")
+        return None
+    lines = [x for x in text.splitlines() if x.strip()]
+    sep = "|" if lines[0].count("|") > lines[0].count(",") else ","
+    head = [h.strip().strip('"').lower() for h in lines[0].split(sep)]
+
+    def col(*words):
+        for i, h in enumerate(head):
+            if all(w in h for w in words):
+                return i
+        return None
+    ci = {"sym": col("symbol"), "cur": col("current", "short"), "prev": col("previous", "short"),
+          "dtc": col("days", "cover"), "date": col("settlement")}
+    if ci["sym"] is None or ci["cur"] is None:
+        print("    ※ 공매도 잔고 파일 형식을 읽지 못했어요. 첫 줄:", lines[0][:200])
+        return None
+
+    def num(row, k):
+        i = ci[k]
+        try:
+            return float(row[i].replace(",", "").strip('"')) if i is not None and row[i].strip('"') else None
+        except (ValueError, IndexError):
+            return None
+    hit = 0
+    for line in lines[1:]:
+        row = line.split(sep)
+        if len(row) <= ci["sym"]:
+            continue
+        f = want.get(row[ci["sym"]].strip().strip('"').upper())
+        if not f:
+            continue
+        cur, prev, dtc = num(row, "cur"), num(row, "prev"), num(row, "dtc")
+        if cur is None:
+            continue
+        hit += 1
+        f["si"], f["sid"] = cur, (row[ci["date"]].strip('"') if ci["date"] is not None else date)
+        if f.get("sh"):
+            f["sipct"] = cur / f["sh"] * 100
+        if prev:
+            f["sip"], f["sich"] = prev, (cur - prev) / prev * 100
+        if dtc is not None:
+            f["dtc"] = dtc
+    print(f"    공매도 잔고 {hit:,}곳 확인 ({date} 파일)")
+    if hit == 0:
+        print("    ※ 대상 기업이 파일에 하나도 없어요. 이 파일에 거래소 상장 종목이 빠져 있을 수 있어요")
+    return date
+
+
+def short_signal(f):
+    """공매도 몰림 신호: 근거마다 점수를 더해요. (점수, 단계 0~3, 근거 목록)"""
+    pts, why = 0, []
+    p = f.get("sipct")
+    if p is not None and p >= SIG["si_mid"]:
+        n = 2 if p >= SIG["si_hi"] else 1
+        pts += n
+        why.append(f"공매도 잔고가 발행주식의 {p:.0f}%")
+    c = f.get("sich")
+    if c is not None and c >= SIG["si_up"]:
+        pts += 2 if c >= SIG["si_jump"] else 1
+        why.append(f"잔고가 직전 집계보다 {c:.0f}% 늘었어요")
+    if f.get("dtc") is not None and f["dtc"] >= SIG["dtc"]:
+        pts += 1
+        why.append(f"다 갚는 데 약 {f['dtc']:.1f}일 걸려요")
+    sr, srp = f.get("sr"), f.get("srp")
+    if sr is not None and sr >= SIG["sv_hi"]:
+        pts += 1
+        why.append(f"최근 {SHORT_DAYS}일 공매도 거래 비율 {sr:.0f}%")
+    if sr is not None and srp is not None and sr - srp >= SIG["sv_rise"]:
+        pts += 1
+        why.append(f"공매도 거래 비율이 그 전 {SHORT_DAYS}일보다 {sr - srp:.0f}%p 올랐어요")
+    if f.get("dil"):
+        pts += 1
+        why.append(f"최근 {DAYS}일 안에 증자 관련 공시가 있어요")
+    lvl = 3 if pts >= 5 else 2 if pts >= 3 else 1 if pts >= 1 else 0
+    return pts, lvl, why
+
+
+# ───────── 공시 ─────────
+def daily_filings(days):
+    print(f"5/7 최근 {days}일 SEC 공시 목록을 받는 중...")
+    out, t = [], datetime.now()
+    for k in range(days):
+        d = t - timedelta(days=k)
+        if d.weekday() >= 5:
+            continue
+        url = f"https://www.sec.gov/Archives/edgar/daily-index/{d.year}/QTR{(d.month - 1) // 3 + 1}/master.{d:%Y%m%d}.idx"
+        try:
+            text = fetch(url)
+        except Exception:
+            continue
+        for line in text.splitlines():
+            p = line.split("|")
+            if len(p) == 5 and p[0].isdigit():
+                out.append({"cik": p[0], "form": p[2].strip(), "date": p[3].strip(), "file": p[4].strip()})
+    return out
+
+
+def acc_of(file):
+    return os.path.basename(file).replace(".txt", "")
+
+
+SEC_WORKERS = 6  # SEC 요청을 겹쳐 받을 개수 (속도 제한은 fetch 안에서 따로 지켜요)
+
+
+def _meta_one(cik):
+    out = {}
+    try:
+        d = json.loads(fetch(f"https://data.sec.gov/submissions/CIK{int(cik):010d}.json", timeout=20))
+        rec = d.get("filings", {}).get("recent", {})
+        accs = rec.get("accessionNumber", [])
+        its = rec.get("items") or [""] * len(accs)
+        docs = rec.get("primaryDocument") or [""] * len(accs)
+        for acc, it, doc in zip(accs, its, docs):
+            out[acc] = (it or "", doc or "")
+    except Exception:
+        pass
+    return out
+
+
+def filing_meta(rows):
+    """공시별 8-K 항목 번호와 본문 문서 이름 {접수번호: (항목, 문서)}"""
+    from concurrent.futures import ThreadPoolExecutor
+    ciks = sorted({r["cik"] for r in rows if r["form"] in DOC_FORMS or r["form"].startswith("8-K")})[:MAX_ITEM_LOOKUPS]
+    print(f"6/7 공시 세부 정보를 확인하는 중 ({len(ciks):,}곳)...")
+    meta = {}
+    with ThreadPoolExecutor(max_workers=SEC_WORKERS) as pool:
+        for n, part in enumerate(pool.map(_meta_one, ciks), 1):
+            meta.update(part)
+            if n % 25 == 0:
+                print(f"    {n:,}/{len(ciks):,}")
+    return meta
+
+
+def clean(page):
+    page = re.sub(r"(?is)<(script|style)\b.*?</\1>", " ", page)
+    page = htmllib.unescape(re.sub(r"<[^>]+>", " ", page))
+    return re.sub(r"\s+", " ", page).strip()
+
+
+def filing_text(cik, acc, primary, prospectus):
+    """공시 본문 + 보도자료(EX-99)를 글자만 뽑아요. 증자 설명서는 앞부분(표지)만 읽어요."""
+    base = f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{acc.replace('-', '')}/"
+    names = [primary] if primary else []
+    if not prospectus:
+        try:
+            idx = json.loads(fetch(base + "index.json", timeout=20))
+            for it in idx.get("directory", {}).get("item", []):
+                n = it.get("name", "")
+                if re.search(r"ex-?99", n, re.I) and n.lower().endswith((".htm", ".html", ".txt")) and n not in names:
+                    names.append(n)
+        except Exception:
+            pass
+    parts = []
+    for n in names[:3]:
+        try:
+            t = clean(fetch(base + n, timeout=20))[:25000 if prospectus else 60000]
+        except Exception:
+            continue
+        if not prospectus:  # 문서마다 끝의 면책 문구(일반적인 위험 단어 모음)를 잘라내요
+            cut = re.search(r"(?i)forward[- ]looking statements|safe harbor|cautionary (note|statement)", t)
+            if cut and cut.start() > 30:
+                t = t[:cut.start()]
+        parts.append(t)
+    return " \n ".join(parts)
+
+
+def read_filings(filings, meta):
+    todo = sorted([f for f in filings if f["form"] in DOC_FORMS], key=lambda r: r["date"], reverse=True)[:MAX_DOCS]
+    print(f"7/7 공시 본문 {len(todo)}건을 읽고 요약하는 중...")
+    from concurrent.futures import ThreadPoolExecutor
+
+    def one(f):
+        acc = acc_of(f["file"])
+        try:
+            return acc, filing_text(f["cik"], acc, meta.get(acc, ("", ""))[1], f["form"].startswith("424B"))
+        except Exception:
+            return acc, ""
+    texts = {}
+    with ThreadPoolExecutor(max_workers=SEC_WORKERS) as pool:
+        for n, (acc, text) in enumerate(pool.map(one, todo), 1):
+            texts[acc] = text
+            if n % 25 == 0:
+                print(f"    {n}/{len(todo)}")
+    return texts
+
+
+# 본문에서 찾을 신호: (패턴, 점수, 한국어 이름표). 음수는 기존 주주에게 보통 부정적, 양수는 긍정적인 내용이에요.
+SIGNALS = [
+    (r"chapter 11|bankruptcy petition|voluntary petition", -3, "파산 절차"),
+    (r"reverse (stock |share )?split|share consolidation", -2, "주식병합(역분할)"),
+    (r"registered direct offering|underwritten (public )?offering|best[- ]efforts (public )?offering|"
+     r"public offering of|private placement|at[- ]the[- ]market|securities purchase agreement", -2, "증자·주식 매각"),
+    (r"minimum bid price|deficiency (letter|notice)|not in compliance with (nasdaq )?listing rule|"
+     r"notification (letter )?from the listing qualifications", -2, "상장요건 미달 통지"),
+    (r"delisting determination|suspend(ed)? trading|will be delisted|hearings panel", -2, "상장폐지 절차"),
+    (r"substantial doubt|going concern", -2, "계속기업 불확실성"),
+    (r"event of default|forbearance agreement", -2, "채무 불이행"),
+    (r"non-reliance|restate(ment)? of (its |our |the )?(previously issued )?financial", -2, "재무제표 재작성"),
+    (r"convertible (promissory )?(note|debenture)s?|convertible preferred", -1, "전환증권 발행"),
+    (r"material weakness", -1, "내부통제 취약"),
+    (r"(notified|informed) .{0,60}resign|tendered (his|her) resignation", -1, "임원 사임"),
+    (r"terminat(ed|ion of) .{0,40}(agreement|merger)", -1, "계약 해지"),
+    (r"regained compliance|now in compliance with|has regained", 2, "상장요건 회복"),
+    (r"fda (approval|approved|clearance|cleared)|510\(k\) clearance|breakthrough (therapy|device) designation", 2, "FDA 승인·지정"),
+    (r"(awarded|wins|won|secured|received) .{0,50}(contract|purchase order|order worth)", 2, "수주·계약 획득"),
+    (r"share (re)?purchase program|stock buyback|share buyback", 2, "자사주 매입"),
+    (r"record (quarterly |annual )?revenue|revenue (increased|grew|rose) \d", 1, "매출 증가"),
+    (r"returned to profitability|first profitable|net income of \$", 1, "흑자"),
+    (r"strategic partnership|collaboration agreement|license agreement|licensing agreement", 1, "제휴·라이선스"),
+    (r"withdraw(al|n)? of (the |its )?registration statement|terminated the offering", 1, "증자 철회"),
+    (r"merger agreement|definitive agreement to (acquire|merge|be acquired)|business combination agreement", 0, "인수합병 계약"),
+]
+SIGNALS = [(re.compile(p), s, lab) for p, s, lab in SIGNALS]
+
+
+def _won_usd(num, unit):
+    v = float(num.replace(",", ""))
+    return v * (1e9 if unit and unit.startswith("b") else 1e6 if unit and unit.startswith("m") else 1)
+
+
+def _short_usd(v):
+    return f"${v / 1e6:.0f}M" if v >= 1e7 else f"${v / 1e6:.1f}M" if v >= 1e6 else f"${v / 1e3:.0f}K"
+
+
+MONTHS = {m: i for i, m in enumerate(["january", "february", "march", "april", "may", "june", "july", "august",
+                                       "september", "october", "november", "december"], 1)}
+# 이름표별 기본 문장 (요약에 쓰여요)
+SENT = {
+    "파산 절차": "파산 절차를 시작했다는 내용이에요. 기존 주주에게 매우 중대한 일이에요.",
+    "상장폐지 절차": "상장폐지 결정이나 심리 절차와 관련된 내용이에요.",
+    "계속기업 불확실성": "회사가 계속 사업을 이어갈 수 있을지 불확실하다는 내용이 들어 있어요.",
+    "채무 불이행": "빚 상환과 관련해 채무 불이행(디폴트)이나 상환 유예 내용이 있어요.",
+    "재무제표 재작성": "과거 재무제표를 다시 작성해야 한다고 밝혔어요.",
+    "전환증권 발행": "주식으로 바꿀 수 있는 전환사채나 전환우선주 내용이 있어요. 전환되면 주식 수가 늘어요.",
+    "내부통제 취약": "회계 내부통제에 중요한 약점이 있다고 밝혔어요.",
+    "임원 사임": "임원이나 이사가 사임했어요.",
+    "계약 해지": "기존 계약을 해지했다는 내용이 있어요.",
+    "상장요건 회복": "나스닥 상장요건을 다시 충족했다고 밝혔어요.",
+    "FDA 승인·지정": "FDA 승인이나 지정을 받았다는 내용이에요.",
+    "수주·계약 획득": "새 계약이나 주문을 따냈다고 밝혔어요.",
+    "자사주 매입": "자사주를 사들이겠다는 계획을 밝혔어요.",
+    "매출 증가": "매출이 늘었다고 밝혔어요.",
+    "흑자": "흑자를 냈다고 밝혔어요.",
+    "제휴·라이선스": "다른 회사와 제휴나 라이선스 계약을 맺었어요.",
+    "증자 철회": "증자 등록이나 공모를 철회했어요. 당장 주식이 늘어날 걱정은 줄었어요.",
+    "인수합병 계약": "인수합병 관련 계약을 맺었어요. 조건은 원문에서 확인하세요.",
+}
+
+
+def _amount_v(t, pattern):
+    m = re.search(pattern, t)
+    return _won_usd(m.group(1), m.group(2)) if m else None
+
+
+def _amount(t, pattern):
+    v = _amount_v(t, pattern)
+    return _short_usd(v) if v else None
+
+
+def analyze(form, level, text):
+    """공시 요약: (점수, 신호 pos/neg/mix/neu, 한국어 요약 문장, 이름표들, 새 워런트 수)"""
+    t = text.lower()
+    cut = re.search(r"forward[- ]looking statements|safe harbor|cautionary (note|statement)", t)
+    if cut and cut.start() > 150:
+        t = t[:cut.start()]
+    prospectus = form.startswith("424B")
+    score = {3: -2, 2: -1, 0: 1}.get(level, 0)
+    tags = []
+    if not prospectus:  # 증자 설명서는 위험 요소 설명이 길어서 단어 점수는 안 매겨요
+        for rx, s, lab in SIGNALS:
+            if rx.search(t):
+                tags.append((s, lab))
+        if any(lab == "상장요건 회복" for _, lab in tags):
+            tags = [x for x in tags if x[1] != "상장요건 미달 통지"]
+        score += sum(s for s, _ in tags)
+    num = r"(\d[\d,]*(?:\.\d+)?)"  # 문장 끝 마침표는 숫자에 넣지 않아요
+    money = r"\$\s?" + num + r"\s*(million|billion)?"
+    proceeds_v = _amount_v(t, r"(?:gross|aggregate) (?:cash )?proceeds[^$]{0,80}" + money)
+    atm_v = _amount_v(t, r"aggregate (?:offering|sales) price of up to " + money)
+    proceeds = _short_usd(proceeds_v) if proceeds_v else None
+    atm_max = _short_usd(atm_v) if atm_v else None
+    contract_v = _amount_v(t, money + r"\s+(?:contract|purchase order|order)")
+    buyback_v = _amount_v(t, r"repurchase (?:up to )?" + money)
+    m = re.search(r"(?:public offering|offering|purchase) price (?:of|is|was) \$\s?" + num +
+                  r" per (?:share|ordinary share|unit|class a)", t)
+    price = f"${float(m.group(1).replace(',', '')):.2f}" if m else None
+    m = re.search(r"(?:offering|offer|sell|issue|purchase of) (?:up to |an aggregate of )?([\d,]{6,}) "
+                  r"(?:shares|ordinary shares|class a)", t)
+    shares = int(m.group(1).replace(",", "")) if m else 0
+    nw = 0
+    for m in re.finditer(r"warrants? to purchase (?:up to )?(?:an aggregate of )?([\d,]{4,}) (?:shares|ordinary shares|class a)", t):
+        nw = max(nw, int(m.group(1).replace(",", "")))
+    m = re.search(r"exercise price of \$\s?" + num, t)
+    wpx = f"${float(m.group(1).replace(',', '')):.2f}" if m else None
+    m = re.search(r"\b(?:1|one)[- ]for[- ](\d{1,3}|[a-z]+(?:[- ][a-z]+)?) reverse", t)
+    split = m.group(1) if m else None
+    if split and not any(lab == "주식병합(역분할)" for _, lab in tags):
+        tags.append((-2, "주식병합(역분할)"))
+        score -= 0 if prospectus else 2
+    m = re.search(r"effective (?:as of |on |at [^,]{0,30}on )?(" + "|".join(MONTHS) + r") (\d{1,2}), (\d{4})", t)
+    eff = f"{MONTHS[m.group(1)]}월 {int(m.group(2))}일" if m else None
+    tags.sort(key=lambda x: x[0])
+    labels = list(dict.fromkeys(lab for _, lab in tags))
+
+    # ── 문장 만들기 (중요한 것부터 최대 3문장)
+    out = []
+    offering = prospectus or "증자·주식 매각" in labels
+    if offering:
+        kind = ("ATM(시장에서 조금씩 파는) 방식으로 " if re.search(r"at[- ]the[- ]market", t) else
+                "등록 직접공모로 " if "registered direct" in t else
+                "사모로 " if "private placement" in t else
+                "공모로 " if re.search(r"underwritten|public offering", t) else "")
+        if atm_max and kind.startswith("ATM"):
+            out.append(f"ATM(시장에서 조금씩 파는) 방식으로 최대 {atm_max}어치 새 주식을 팔 수 있게 했어요.")
+        elif price or proceeds or shares:
+            bits = []
+            if price:
+                bits.append(f"주당 {price}에")
+            if shares:
+                bits.append(f"{shares:,}주를 팔아")
+            else:
+                bits.append("새 주식을 팔아")
+            out.append(f"{kind}{' '.join(bits)} " + (f"약 {proceeds} 규모 자금을 모아요." if proceeds else "자금을 모아요."))
+        elif not prospectus:  # 설명서인데 숫자를 못 찾으면 아래 쉬운 설명만 보여줘요
+            out.append(f"{kind}새 주식을 팔아 돈을 모으는 내용이에요.")
+    if nw:
+        out.append(f"{'행사가 ' + wpx + ' ' if wpx else ''}워런트 {nw:,}주도 함께 나와서, 나중에 주식 수가 더 늘어날 수 있어요.")
+    if "상장요건 미달 통지" in labels:
+        kind = ("주가 $1 이상" if "bid price" in t else
+                "자기자본" if re.search(r"(stock|share)holders['’]? equity|equity requirement", t) else
+                "상장주식 시가총액" if "market value of listed securities" in t else
+                "유통주식 시가" if "market value of publicly held shares" in t else
+                "보고서 제때 제출" if re.search(r"timely file|periodic (report|filing)|form 10-[kq]|annual report", t) else "상장")
+        m = re.search(r"(\d{2,3}) calendar days", t)
+        out.append(f"나스닥으로부터 {kind} 요건 미달 통지를 받았어요." + (f" {m.group(1)}일 안에 회복해야 해요." if m else ""))
+    if split:
+        out.append(f"주식 {split}주를 1주로 합치는 주식병합을 해요" + (f" ({eff}부터)." if eff else "."))
+    elif "주식병합(역분할)" in labels:
+        out.append("주식병합(역분할) 계획이 언급됐어요.")
+    for lab in sorted(labels, key=lambda x: -abs(next(s for s, l in tags if l == x))):
+        if lab in ("증자·주식 매각", "주식병합(역분할)", "상장요건 미달 통지") or lab not in SENT:
+            continue
+        line = SENT[lab]
+        if lab == "수주·계약 획득":
+            amt = _amount(t, money + r"\s+(?:contract|purchase order|order)")
+            if amt:
+                line = f"약 {amt} 규모의 새 계약이나 주문을 따냈다고 밝혔어요."
+        if lab == "자사주 매입":
+            amt = _amount(t, r"repurchase (?:up to )?" + money)
+            if amt:
+                line = f"최대 {amt}어치 자사주를 사들이겠다고 밝혔어요."
+        out.append(line)
+    out = out[:3]
+    if not out and text and not prospectus:
+        out = ["눈에 띄는 핵심 내용을 찾지 못했어요. 원문을 확인하세요."]
+    neg = any(s < 0 for s, _ in tags) or score < 0
+    pos = any(s > 0 for s, _ in tags)
+    sent = "neg" if score <= -2 else "pos" if score >= 2 else "mix" if (neg and pos) else "neu"
+    extra = {"proceeds": proceeds_v or atm_v, "shares": shares,
+             "contract": contract_v if "수주·계약 획득" in labels else None,
+             "buyback": buyback_v if "자사주 매입" in labels else None, "split": split}
+    return score, sent, " ".join(out), labels, nw, extra
+
+
+def magnitude(firm, extra, nw):
+    """공시 규모를 회사 크기와 비교해 강도 점수를 더하거나 빼요. (점수, 근거 목록)"""
+    pts, why = 0, []
+    cap, sh = firm.get("cap"), firm.get("sh")
+    v = extra.get("proceeds")
+    if v and cap:
+        r = v / cap * 100
+        n = 3 if r >= 50 else 2 if r >= 20 else 1 if r >= 5 else 0
+        if n:
+            pts -= n
+            why.append(f"조달 금액이 시총의 {r:.0f}%")
+    new = (extra.get("shares") or 0) + (nw or 0)
+    if new and sh:
+        r = new / sh * 100
+        n = 2 if r >= 50 else 1 if r >= 20 else 0
+        if n:
+            pts -= n
+            why.append(f"주식 수 최대 +{r:.0f}%")
+    for key, word in (("contract", "계약"), ("buyback", "자사주 매입")):
+        v = extra.get(key)
+        if v and cap:
+            r = v / cap * 100
+            n = 3 if r >= 50 else 2 if r >= 20 else 1 if r >= 5 else 0
+            if n:
+                pts += n
+                why.append(f"{word} 금액이 시총의 {r:.0f}%")
+    sp = extra.get("split")
+    if sp and sp.isdigit() and int(sp) >= 20:
+        pts -= 1
+        why.append(f"1대 {sp}의 큰 주식병합")
+    return pts, why
+
+
+def strength(total):
+    """합계 점수를 -3(강한 악재) ~ +3(강한 호재) 단계로 바꿔요."""
+    if total <= -6:
+        return -3
+    if total <= -3:
+        return -2
+    if total <= -1:
+        return -1
+    if total >= 6:
+        return 3
+    if total >= 3:
+        return 2
+    if total >= 1:
+        return 1
+    return 0
+
+
+def classify(form, items):
+    if form in FORM_RULES:
+        return FORM_RULES[form]
+    if form.startswith("8-K") and items:
+        best = (-1, "")
+        for it in [x.strip() for x in items.split(",")]:
+            if it in ITEM_RULES and ITEM_RULES[it][0] > best[0]:
+                best = ITEM_RULES[it]
+        return best
+    return (-1, "")
+
+
+def build(firms, filings, meta, texts, short_days, si_date=None):
+    rows = []
+    for f in filings:
+        firm = firms.get(f["cik"])
+        if not firm or f["form"] in SKIP_FORMS:
+            continue
+        acc = acc_of(f["file"])
+        it = meta.get(acc, ("", ""))[0]
+        l, w = classify(f["form"], it)
+        title = f["form"] + (f" · {FORM_KO[f['form']]}" if f["form"] in FORM_KO else "")
+        if it:
+            title += " · Item " + it.replace(",", ", ")
+        sent, sm, labels, nw, p, pw = "", "", [], 0, None, []
+        if acc in texts:
+            sc, sent, sm, labels, nw, extra = analyze(f["form"], l, texts[acc])
+            if not w and labels:  # 6-K처럼 서류 이름만으론 모르는 공시는 본문에서 찾은 이름표를 붙여요
+                w, l = labels[0], (2 if sc < 0 else 1)
+            mag, pw = magnitude(firm, extra, nw)
+            p = strength(sc + mag)
+            if sent == "mix" and abs(p) <= 1:
+                p = 0
+            sent = "mix" if sent == "mix" and p == 0 else "neg" if p < 0 else "pos" if p > 0 else "neu"
+        elif w:  # 본문을 안 읽은 공시는 서류 종류만으로 강도를 정해요
+            p = {3: -2, 2: -1, 0: 1}.get(l, 0)
+            sent = "neg" if p < 0 else "pos" if p > 0 else ""
+        easy = EASY_SOLVED if l == 0 else EASY_INFO if l == 1 else EASY.get(w, "")
+        d = f["date"].replace("-", "")
+        rows.append({"cik": f["cik"], "k": firm["k"], "c": firm["n"], "t": title, "d": d, "a": acc,
+                     "w": w, "l": l, "e": easy if w else "", "s": sent, "sm": sm, "p": p, "pw": pw,
+                     "u": f"https://www.sec.gov/Archives/edgar/data/{f['cik']}/{acc.replace('-', '')}/{acc}-index.htm"})
+        if l > firm.get("lv", -1):
+            firm["lv"], firm["lw"] = l, w
+        firm["nf"] = firm.get("nf", 0) + 1
+        if sent == "neg":
+            firm["neg"] = firm.get("neg", 0) + 1
+        if sent == "pos":
+            firm["pos"] = firm.get("pos", 0) + 1
+        if sm and sent and (d, acc) > (firm.get("lsd", ""), firm.get("lsa", "")):
+            firm["ls"], firm["lss"], firm["lsd"], firm["lsa"] = sm, sent, d, acc
+        if p is not None:
+            firm["sg"] = firm.get("sg", 0) + p
+            firm["worst"] = min(firm.get("worst", 0), p)
+            firm["best"] = max(firm.get("best", 0), p)
+        if nw > firm.get("nw", 0):
+            firm["nw"], firm["nwd"] = nw, d
+        if f["form"] in DILUTE_FORMS or "3.02" in it or "증자·주식 매각" in labels:
+            firm["dil"] = True
+    for firm in firms.values():
+        firm.pop("lsa", None)
+    for firm in firms.values():
+        firm["ps"], firm["pl"], firm["pr"] = short_signal(firm)
+    rows.sort(key=lambda r: (r["d"], r["a"]), reverse=True)
+    return {"updated": datetime.now(KST).strftime("%Y.%m.%d %H:%M"), "days": DAYS,
+            "short_days": short_days, "si_date": si_date, "max": MAX_CAP,
+            "th": {"war": HIGH_WARRANT, "short": SIG["sv_hi"], "si": SIG["si_hi"], "vol": VOL_HI},
+            "firms": sorted(firms.values(), key=lambda f: f["k"]), "items": rows}
+
+
+def main():
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
+    p = argparse.ArgumentParser()
+    p.add_argument("--out", default="site", help="결과를 저장할 폴더")
+    a = p.parse_args()
+    ua()
+    try:
+        firms = universe()
+        print(f"    조건에 맞는 기업 {len(firms):,}곳")
+        fundamentals(firms)
+        prices(firms, os.path.dirname(os.path.abspath(__file__)))
+        sdays = short_volume(firms)
+        si_date = short_interest(firms)
+        filings = [f for f in daily_filings(DAYS) if f["cik"] in firms]
+        meta = filing_meta(filings)
+        texts = read_filings(filings, meta)
+    except Exception as e:
+        print("오류가 났어요:", e)
+        sys.exit(1)
+    data = build(firms, filings, meta, texts, sdays, si_date)
+    folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), a.out)
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, "index.html")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(TEMPLATE.replace("__DATA__", json.dumps(data, ensure_ascii=False).replace("</", "<\\/")))
+    print(f"완료: 기업 {len(firms):,}곳, 공시 {len(data['items']):,}건")
+    print("열기:", path)
+
+
+TEMPLATE = r"""<!doctype html>
+<html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>공시레이더</title>
+<meta name="description" content="시가총액 1억 달러 미만 나스닥 기업의 공시 요약, 주가 변동성, 공매도, 워런트를 한국어로 정리해요.">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@112,800&family=Noto+Sans+KR:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0e0e0e);--ink:light-dark(#111,#f2f2f2);--mut:light-dark(#666,#9a9a9a);--line:light-dark(#e3e3e3,#2a2a2a);--red:light-dark(#e4002b,#ff4458);--pos:light-dark(#0a7a3d,#3ecf7a);--soft:light-dark(#f5f5f5,#181818);--sel:light-dark(#fff4f6,#1d0f12)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Noto Sans KR",system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(20px,3vw,40px);padding-left:max(4vw,16px);padding-right:max(4vw,16px)}
+.wrap{max-width:1280px;margin:0 auto}
+.num,h1,h2,.f{font-family:Archivo,"Noto Sans KR",system-ui,sans-serif;font-stretch:112%}
+header.band{padding-block:14px;border-bottom:4px solid var(--ink)}
+.hd{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap}
+.logo{font:800 22px/1 Archivo,"Noto Sans KR",system-ui,sans-serif;letter-spacing:-.02em}.logo b{color:var(--red)}
+.mut{color:var(--mut);font-size:14px}
+h1{font-size:clamp(30px,4.4vw,46px);line-height:1.08;letter-spacing:-.02em;margin:0 0 6px;font-weight:800;word-break:keep-all}
+.top{display:grid;grid-template-columns:minmax(0,1fr);gap:28px}
+@media(min-width:960px){.top{grid-template-columns:minmax(0,7fr) minmax(0,5fr)}}
+.figs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-top:3px solid var(--ink);margin-top:16px}
+@media(max-width:600px){.figs{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.fig{all:unset;cursor:pointer;padding:10px 8px 12px 0;border-bottom:1px solid var(--line);display:block}
+.fig .num{font-size:clamp(26px,3.6vw,38px);font-weight:800;line-height:1.1;color:var(--red)}
+.fig span{display:block;font-size:13px;color:var(--mut)}
+.fig[aria-pressed=true]{box-shadow:inset 0 -4px 0 var(--red)}
+.fig:focus-visible{outline:2px solid var(--red)}
+.sec{border-top:3px solid var(--ink);padding-top:10px}.sec h2{font-size:19px;margin:0 0 8px}
+.row{display:grid;grid-template-columns:9.5em minmax(0,1fr) 2.6em;gap:10px;align-items:center;font-size:14px;padding:3px 0}
+.bar{height:14px;background:var(--soft)}.bar i{display:block;height:100%;background:var(--red)}.bar i.p{background:var(--pos)}
+.row .n{text-align:right;font-weight:600;font-variant-numeric:tabular-nums}
+.ctl{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:26px 0 12px}
+.ctl input{font:16px "Noto Sans KR",system-ui,sans-serif;padding:10px 12px;border:2px solid var(--ink);background:var(--bg);color:var(--ink);width:min(280px,100%);border-radius:0}
+.chip{font:600 14px "Noto Sans KR",system-ui,sans-serif;border:1px solid var(--line);background:var(--bg);color:var(--ink);padding:9px 12px;cursor:pointer;min-height:40px}
+.chip[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.chip:disabled{opacity:.4;cursor:default}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th{text-align:left;font-weight:600;color:var(--mut);border-bottom:2px solid var(--ink);padding:8px 10px 8px 0;white-space:nowrap;cursor:pointer;user-select:none}
+th[aria-sort]{color:var(--ink)}th[aria-sort=ascending]:after{content:" ▲"}th[aria-sort=descending]:after{content:" ▼"}
+td{border-bottom:1px solid var(--line);padding:10px 10px 10px 0;vertical-align:top}
+tr.r{cursor:pointer}tr.r:hover td{background:var(--soft)}tr.open td{background:var(--sel)}
+td .v{font:800 17px Archivo,system-ui,sans-serif;font-stretch:112%;white-space:nowrap;font-variant-numeric:tabular-nums}
+td .v.hot{color:var(--red)}td small{display:block;color:var(--mut);font-size:12px;line-height:1.35}
+td .tk{font:800 16px Archivo,system-ui,sans-serif;font-stretch:112%}
+td.sum{max-width:20em}
+.st{display:block;color:var(--red);font-size:12px;font-weight:800}
+.up{color:var(--pos)}.dn{color:var(--red)}
+.tg{display:inline-block;font-weight:800;font-size:12px;padding:2px 7px;margin:0 6px 2px 0;background:var(--red);color:#fff;border:1px solid var(--red);white-space:nowrap}
+.tg.b{background:var(--bg);color:var(--red)}.tg.n{background:var(--soft);color:var(--ink);border-color:var(--line)}.tg.ok{background:var(--bg);color:var(--mut);border:1px dashed var(--mut)}
+.se{display:inline-block;font-weight:800;font-size:12px;padding:1px 7px;margin:0 6px 2px 0;white-space:nowrap;border:1px solid}
+.se.neg{color:var(--red);border-color:var(--red)}.se.pos{color:var(--pos);border-color:var(--pos)}.se.mix{color:var(--ink);border-color:var(--ink)}.se.neu{color:var(--mut);border-color:var(--line)}
+.pb{display:inline-block;font-weight:800;font-size:12px;padding:1px 7px;margin:0 6px 2px 0;white-space:nowrap;border:1px solid var(--line);color:var(--mut)}
+.pb.p0{background:var(--red);border-color:var(--red);color:#fff}.pb.p1{color:var(--red);border-color:var(--red)}.pb.p2{color:var(--red);border-color:light-dark(#f3b3c0,#5a2530)}
+.pb.p4{color:var(--pos);border-color:light-dark(#a8dcbf,#1f4d33)}.pb.p5{color:var(--pos);border-color:var(--pos)}.pb.p6{background:var(--pos);border-color:var(--pos);color:#fff}.pb.mx{color:var(--ink);border-color:var(--ink)}
+.sig{display:inline-block;font:800 14px "Noto Sans KR",system-ui,sans-serif;padding:2px 9px;border:1px solid var(--line);white-space:nowrap}
+.sig.s3{background:var(--red);border-color:var(--red);color:#fff}.sig.s2{color:var(--red);border-color:var(--red)}
+.det td{padding:14px 12px 18px;border-bottom:2px solid var(--ink)}
+.why{border-left:4px solid var(--red);padding:2px 0 2px 12px;margin-bottom:14px}.why ul{margin:6px 0 0;padding-left:18px}
+.dg{display:grid;grid-template-columns:repeat(auto-fit,minmax(13em,1fr));gap:12px 24px;margin-bottom:12px}
+.dg b{display:block;font-size:13px;color:var(--mut);font-weight:600}
+.fl{list-style:none;margin:0;padding:0}.fl li{padding:9px 0;border-top:1px solid var(--line)}
+.fl a,.det a{color:var(--ink);overflow-wrap:anywhere}
+.sm{font-weight:600;margin-top:3px}.ez{color:var(--mut);font-size:13px;margin-top:2px}
+.pg{display:flex;gap:8px;align-items:center;justify-content:center;margin:16px 0;flex-wrap:wrap}
+.feed{margin-top:36px}
+.feed li{display:grid;grid-template-columns:6.5em 6em minmax(0,1fr);gap:4px 14px}
+@media(max-width:600px){.feed li{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:820px){
+ thead{display:none}tr.r{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));padding:10px 0;border-bottom:1px solid var(--line)}
+ tr.r td{border:0;padding:4px 8px 4px 0}tr.r td:first-child,tr.r td.sum{grid-column:1/-1;max-width:none}
+ tr.r td[data-l]:before{content:attr(data-l);display:block;font-size:11px;color:var(--mut)}
+ tr.det{display:block}.det td{display:block}
+}
+footer{background:var(--ink);color:var(--bg)}footer p{margin:0 0 8px;font-size:14px;max-width:80ch}
+</style></head><body>
+<header class="band"><div class="wrap hd"><div class="logo">공시<b>레이더</b></div><div class="mut" id="upd"></div></div></header>
+<main class="band"><div class="wrap">
+<div class="top">
+ <div>
+  <h1 id="h1"></h1>
+  <div class="mut" id="sub"></div>
+  <div class="figs" id="figs"></div>
+ </div>
+ <div class="sec"><h2 id="bh"></h2><div id="bars"></div>
+  <div style="margin-top:8px" id="leg"></div></div>
+</div>
+<div class="ctl">
+ <input id="q" type="search" placeholder="티커나 회사 이름" aria-label="검색" autocomplete="off">
+ <button class="chip" id="fn" aria-pressed="false">최근 공시 있는 기업만</button>
+ <span class="mut" id="cnt"></span>
+</div>
+<div class="scroll"><table>
+ <thead><tr>
+  <th data-s="k">종목</th><th data-s="cap">시총</th><th data-s="vol">변동성 (20일)</th><th data-s="cashp">현금 (시총 대비)</th>
+  <th data-s="warp">워런트</th><th data-s="sipct">공매도</th><th data-s="ps">몰림 신호</th><th data-s="sg">호재·악재</th>
+ </tr></thead><tbody id="tb"></tbody></table></div>
+<div class="pg" id="pg"></div>
+<div class="feed sec"><h2>최근 공시 요약</h2>
+ <div class="ctl" style="margin:4px 0 6px" id="ff"></div>
+ <ul class="fl" id="feed"></ul></div>
+<div class="sec" style="margin-top:32px"><h2>숫자 읽는 법</h2>
+<p class="mut" style="margin:0 0 6px"><b>공시 신호</b>는 8-K·6-K 본문과 보도자료에서 "주식병합", "증자", "상장요건 미달·회복", "FDA 승인", "수주" 같은 표현을 찾아 만든 자동 요약이에요. <b>호재·악재 강도</b>는 내용의 종류에 규모를 더해 7단계로 정해요. 조달 금액이 시총의 몇 %인지, 주식 수가 얼마나 늘 수 있는지, 계약·자사주 매입 금액이 시총의 몇 %인지를 따지고, 공시마다 강도 근거를 적어 둬요. 호재·악재는 그런 내용이 보통 기존 주주에게 어떤 의미인지를 뜻하고, 주가 방향 예측이 아니에요. 보도자료 끝의 면책 문구는 읽지 않지만, 문장을 잘못 읽을 수 있으니 원문을 꼭 확인하세요.</p>
+<p class="mut" style="margin:0 0 6px"><b>변동성</b>은 최근 20거래일 동안 하루 주가 등락률의 표준편차예요. "±12%"면 하루에 보통 12% 안팎으로 움직였다는 뜻이에요. 20일 등락률과 그 기간의 최저·최고가도 함께 보여줘요.</p>
+<p class="mut" style="margin:0 0 6px"><b>시총</b>은 나스닥 사이트의 그날 값이에요. 없으면 기업이 신고한 유통시총(public float)으로 대신하고 날짜를 적어요. <b>현금</b>은 가장 최근 재무제표의 현금 및 현금성자산이에요.</p>
+<p class="mut" style="margin:0 0 6px"><b>워런트</b>는 재무 데이터(XBRL)로 신고한 미행사 워런트 합계를 발행주식 수로 나눈 값이에요. 그 뒤 증자 공시에서 새 워런트를 찾으면 "최근 공시"로 따로 적어요. 종류별로만 신고한 기업은 빠지거나 적게 나올 수 있어요.</p>
+<p class="mut" style="margin:0 0 6px"><b>공매도 잔고</b>는 FINRA가 한 달에 두 번 공개하는 공식 숫자로, 기준일로부터 1~2주 늦게 나와요. <b>거래 비율</b>은 최근 거래일 동안 FINRA에 보고된 거래량 중 공매도 비중이고 잔고와는 다른 숫자예요.</p>
+<p class="mut" style="margin:0"><b>몰림 신호</b>는 예측이나 확률이 아니에요. 잔고 비율, 잔고 증가, 다 갚는 데 걸리는 일수, 공매도 거래 비율과 그 상승, 최근 증자 공시를 근거마다 점수로 더해 5점 이상은 높음, 3~4점은 보통, 1~2점은 낮음으로 표시해요.</p>
+</div>
+</div></main>
+<footer class="band"><div class="wrap">
+<p>본 사이트는 공개된 공시와 데이터를 자동으로 정리해 보여주며 특정 종목의 매수·매도를 권유하지 않습니다. 호재·악재 표시와 빨간 강조는 정해진 규칙에 따른 표시일 뿐 투자 판단 기준이 아닙니다. 투자 판단과 그 결과의 책임은 투자자 본인에게 있으며, 원금 손실이 발생할 수 있습니다.</p>
+<p>출처: 미국 증권거래위원회(SEC) EDGAR, FINRA(공매도 잔고·일별 공매도 거래량), Nasdaq(상장 목록·시가총액·주가). 데이터는 지연되거나 누락·오류가 있을 수 있으니 원문을 확인하세요.</p></div></footer>
+<script>
+{
+const D=__DATA__,T=D.th;
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const $=id=>document.getElementById(id);
+const usd=v=>v==null?'–':v>=1e9?`$${(v/1e9).toFixed(1)}B`:v>=1e6?`$${(v/1e6).toFixed(v<1e7?1:0)}M`:`$${Math.round(v/1e3)}K`;
+const px=v=>v==null?'–':`$${v<1?v.toFixed(3):v.toFixed(2)}`;
+const nf=v=>v>=1e6?`${(v/1e6).toFixed(1)}백만`:v>=1e4?`${Math.round(v/1e4)}만`:Math.round(v).toLocaleString();
+const fd=d=>d&&d.length===8?`${d.slice(0,4)}.${d.slice(4,6)}.${d.slice(6)}`:esc(d||'');
+const ym=d=>esc((d||'').slice(0,7));
+const md=d=>{const s=String(d||'').replace(/[-\/]/g,'');return s.length===8?(s.startsWith('20')?`${+s.slice(4,6)}.${+s.slice(6)}`:`${+s.slice(0,2)}.${+s.slice(2,4)}`):esc(d||'')};
+const tg=(l,w)=>w?`<span class="tg${l>=3?'':l===2?' b':l===1?' n':' ok'}">${esc(w)}</span>`:'';
+const SE={neg:'부정',pos:'긍정',mix:'혼재',neu:'중립'};
+const se=s=>s?`<span class="se ${s}">${SE[s]}</span>`:'';
+const PL=['강한 악재','악재','약한 악재','중립','약한 호재','호재','강한 호재'];
+const pb=(p,mix)=>p==null?'':mix&&p===0?'<span class="pb mx">혼재</span>':`<span class="pb p${p+3}">${PL[p+3]}</span>`;
+const SL=['','낮음','보통','높음'];
+const F=D.firms,byCik={};D.items.forEach(i=>(byCik[i.cik]=byCik[i.cik]||[]).push(i));
+const hot={short:f=>f.pl===3,vol:f=>f.vol!=null&&f.vol>=T.vol,neg:f=>f.worst!=null&&f.worst<=-2,st:f=>!!f.s};
+const FIG=[['short','공매도 몰림 신호 높음'],['neg','악재 이상 공시 기업'],['vol',`변동성 하루 ±${T.vol}% 이상`],['st','나스닥 지정 기업']];
+let q='',fig='',onlyN=false,sk='cap',sd=1,page=0,open=null,ff='';const PER=50;
+function head(){
+ $('upd').textContent=`갱신 ${D.updated} (한국 시간)`;
+ $('h1').textContent=`나스닥 소형주 ${F.length.toLocaleString()}곳`;
+ $('sub').textContent=`시총 ${usd(D.max)} 미만 · 공시 최근 ${D.days}일 ${D.items.length.toLocaleString()}건 · 공매도 잔고 ${D.si_date?md(D.si_date)+' 파일':'없음'} · 거래 비율 ${D.short_days.length}거래일 평균`;
+ $('figs').innerHTML=FIG.map(([k,l])=>`<button class="fig" data-f="${k}" aria-pressed="${fig===k}"><div class="num">${F.filter(hot[k]).length}</div><span>${l}</span></button>`).join('');
+ const c={};D.items.forEach(i=>{if((i.s==='neg'||i.s==='pos')&&i.w)c[i.w]=c[i.w]||{n:0,p:i.s==='pos'},c[i.w]&&c[i.w].n++});
+ const e=Object.entries(c).sort((a,b)=>b[1].n-a[1].n).slice(0,8),mx=e.length?e[0][1].n:1;
+ $('bh').textContent=`최근 ${D.days}일 공시에서 많이 나온 내용`;
+ $('leg').innerHTML=[-3,-2,-1,0,1,2,3].map(p=>pb(p)).join('');
+ $('bars').innerHTML=e.length?e.map(([k,v])=>`<div class="row"><span>${esc(k)}</span><div class="bar"><i class="${v.p?'p':''}" style="width:${v.n/mx*100}%"></i></div><span class="n">${v.n}</span></div>`).join(''):'<div class="mut">해당 공시가 없어요.</div>';
+}
+function rows(){const s=q.trim().toLowerCase();
+ let r=F.filter(f=>(!s||f.k.toLowerCase().includes(s)||f.n.toLowerCase().includes(s))&&(!fig||hot[fig](f))&&(!onlyN||f.nf));
+ return r.sort((a,b)=>{const x=a[sk],y=b[sk];if(x==null&&y==null)return 0;if(x==null)return 1;if(y==null)return -1;return(typeof x==='string'?x.localeCompare(y):x-y)*sd});
+}
+function cell(f){
+ const vol=f.vol!=null?`<span class="v${hot.vol(f)?' hot':''}">±${f.vol.toFixed(1)}%</span><small>하루 평균 · 20일 <b class="${f.chg>=0?'up':'dn'}">${f.chg>=0?'+':''}${Math.round(f.chg)}%</b></small><small>${px(f.lo)}–${px(f.hi)}</small>`:'<span class="v">–</span><small>주가 데이터 없음</small>';
+ const war=f.warp!=null?`<span class="v${f.warp>=T.war?' hot':''}">${Math.round(f.warp)}%</span><small>${nf(f.war)}주${f.wpx?` · 행사가 $${(+f.wpx).toFixed(2)}`:''} · ${ym(f.ward)}</small>`:'<span class="v">–</span><small>신고 데이터 없음</small>';
+ const nw=f.nw?`<small class="dn">+ 최근 공시 ${nf(f.nw)}주 (${md(f.nwd)})</small>`:'';
+ const si=f.sipct!=null?`<span class="v${f.sipct>=T.si?' hot':''}">${f.sipct.toFixed(1)}%</span><small>잔고 · ${md(f.sid)} 기준${f.sich!=null?` · ${f.sich>=0?'+':''}${Math.round(f.sich)}%`:''}</small>`:f.si!=null?`<span class="v">${nf(f.si)}주</span><small>잔고 · ${md(f.sid)} 기준</small>`:'<span class="v">–</span><small>잔고 데이터 없음</small>';
+ const sr=f.sr!=null?`<small>거래 비율 ${Math.round(f.sr)}%${f.srp!=null?` (전 ${Math.round(f.srp)}%)`:''}</small>`:'';
+ const sg=f.nf?`${f.worst<0?pb(f.worst):''}${f.best>0?pb(f.best):''}${!(f.worst<0)&&!(f.best>0)?`<small>공시 ${f.nf}건</small>`:`<small>악재 ${f.neg||0} · 호재 ${f.pos||0} · 공시 ${f.nf}건</small>`}${f.ls?`<small>${esc(f.ls.length>80?f.ls.slice(0,80)+'…':f.ls)}</small>`:''}`:'<small>최근 공시 없음</small>';
+ return `<td><span class="tk">${esc(f.k)}</span> <small>${esc(f.n)}</small>${f.s?`<span class="st">나스닥 지정: ${esc(f.s)}</span>`:''}</td>
+ <td data-l="시총"><span class="v">${usd(f.cap)}</span><small>${f.src==='cap'?'오늘':'유통시총 '+ym(f.cd)}${f.px!=null?` · ${px(f.px)}`:''}</small></td>
+ <td data-l="변동성">${vol}</td>
+ <td data-l="현금"><span class="v">${usd(f.cash)}</span><small>${f.cashp!=null?`시총의 ${Math.round(f.cashp)}% · `:''}${f.cashd?ym(f.cashd):'데이터 없음'}${f.fx?` · ${esc(f.fx)} 환산`:''}</small></td>
+ <td data-l="워런트">${war}${nw}</td>
+ <td data-l="공매도">${si}${sr}</td>
+ <td data-l="몰림 신호">${f.pl?`<span class="sig s${f.pl}">${SL[f.pl]}</span><small>${esc(f.pr[0])}${f.pr.length>1?` 외 ${f.pr.length-1}개`:''}</small>`:'<small>해당 없음</small>'}</td>
+ <td data-l="호재·악재" class="sum">${sg}</td>`;
+}
+function item(i,co){return `<li>${co?`<span class="mut">${fd(i.d)}</span><b class="f">${esc(i.k)}</b><div>`:`<div>${fd(i.d)} · `}${pb(i.p,i.s==='mix')}${tg(i.l,i.w)}<a href="${esc(i.u)}" target="_blank" rel="noopener">${esc(i.t)}</a>${i.sm?`<div class="sm">${esc(i.sm)}</div>`:''}${i.pw&&i.pw.length?`<div class="ez">강도 근거: ${esc(i.pw.join(' · '))}</div>`:''}${i.e&&!i.sm?`<div class="ez">${esc(i.e)}</div>`:''}${co?`<div class="ez">${esc(i.c)}</div>`:''}</div></li>`}
+function detail(f){
+ const fl=(byCik[f.cik]||[]).map(i=>item(i,false)).join('');
+ const sig=f.pl?`<div class="why"><b>공매도 몰림 신호 ${SL[f.pl]} · ${f.ps}점</b><ul>${f.pr.map(x=>`<li>${esc(x)}</li>`).join('')}</ul></div>`:'';
+ return `<tr class="det"><td colspan="8">${sig}<div class="dg">
+ <div><b>최근 종가</b>${f.px!=null?`${px(f.px)} · ${md(f.pxd)}`:'데이터 없음'}</div>
+ <div><b>공매도 잔고</b>${f.si!=null?`${nf(f.si)}주${f.sip!=null?` (직전 ${nf(f.sip)}주)`:''} · ${md(f.sid)} 기준`:'데이터 없음'}</div>
+ <div><b>다 갚는 데 걸리는 일수</b>${f.dtc!=null?f.dtc.toFixed(1)+'일':'데이터 없음'}</div>
+ <div><b>발행주식 수</b>${f.sh?nf(f.sh)+'주 · '+ym(f.shd):'데이터 없음'}</div>
+ <div><b>원문</b><a href="https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=${esc(f.cik)}" target="_blank" rel="noopener">SEC 공시 전체 보기</a></div>
+ </div>${fl?`<ul class="fl">${fl}</ul>`:`<p class="mut" style="margin:0">최근 ${D.days}일 동안 공시가 없어요.</p>`}</td></tr>`;
+}
+function table(){
+ const r=rows(),pages=Math.max(1,Math.ceil(r.length/PER));page=Math.min(page,pages-1);
+ $('cnt').textContent=`${r.length.toLocaleString()}곳`;
+ $('tb').innerHTML=r.length?r.slice(page*PER,page*PER+PER).map(f=>`<tr class="r${open===f.cik?' open':''}" data-c="${esc(f.cik)}" tabindex="0">${cell(f)}</tr>${open===f.cik?detail(f):''}`).join(''):`<tr><td colspan="8" class="mut">조건에 맞는 기업이 없어요.${q?' 시총이 기준을 넘었거나 나스닥 목록에 없을 수 있어요.':''}</td></tr>`;
+ $('pg').innerHTML=pages>1?`<button class="chip" data-p="-1" ${page?'':'disabled'}>이전</button><span class="mut">${page+1} / ${pages}</span><button class="chip" data-p="1" ${page<pages-1?'':'disabled'}>다음</button>`:'';
+ document.querySelectorAll('th').forEach(th=>th.dataset.s===sk?th.setAttribute('aria-sort',sd>0?'ascending':'descending'):th.removeAttribute('aria-sort'));
+}
+function feed(){
+ $('ff').innerHTML=[['','전체'],['neg','악재'],['pos','호재'],['strong','강한 것만'],['mix','혼재']].map(([k,l])=>`<button class="chip" data-s="${k}" aria-pressed="${ff===k}">${l}</button>`).join('');
+ const r=D.items.filter(i=>i.sm&&i.s&&(!ff||(ff==='strong'?Math.abs(i.p)===3:i.s===ff))).slice(0,50);
+ $('feed').innerHTML=r.length?r.map(i=>item(i,true)).join(''):'<li class="mut">해당하는 공시가 없어요.</li>';
+}
+$('figs').addEventListener('click',e=>{const b=e.target.closest('[data-f]');if(b){fig=fig===b.dataset.f?'':b.dataset.f;page=0;head();table()}});
+$('q').addEventListener('input',e=>{q=e.target.value;page=0;table()});
+$('fn').addEventListener('click',e=>{onlyN=!onlyN;e.currentTarget.setAttribute('aria-pressed',onlyN);page=0;table()});
+$('ff').addEventListener('click',e=>{const b=e.target.closest('[data-s]');if(b){ff=b.dataset.s;feed()}});
+document.querySelector('thead').addEventListener('click',e=>{const th=e.target.closest('th');if(!th)return;const k=th.dataset.s;if(k===sk)sd=-sd;else{sk=k;sd=['k','cap','sg'].includes(k)?1:-1}page=0;table()});
+$('pg').addEventListener('click',e=>{const b=e.target.closest('[data-p]');if(b){page+=+b.dataset.p;table();scrollTo({top:$('tb').getBoundingClientRect().top+scrollY-120})}});
+const tog=e=>{const tr=e.target.closest('tr.r');if(!tr||e.target.closest('a'))return;open=open===tr.dataset.c?null:tr.dataset.c;table()};
+$('tb').addEventListener('click',tog);$('tb').addEventListener('keydown',e=>{if(e.key==='Enter')tog(e)});
+head();table();feed();
+}
+</script></body></html>
+"""
+
+if __name__ == "__main__":
+    main()
