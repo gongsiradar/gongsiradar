@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """
-도군부자: 시가총액 1억 달러 미만 나스닥 기업의 공시와 현금·워런트·공매도 지표를 한 페이지로 만들어요.
+스톡시: 시가총액 1억 달러 미만 나스닥 기업의 공시와 현금·워런트·공매도 지표를 한 페이지로 만들어요.
 
 내 컴퓨터에서 미리보기 (윈도우 PowerShell, 이 파일이 있는 폴더에서):
-  $env:SEC_UA="DogunBuja 내이메일@gmail.com"
+  $env:SEC_UA="Stocksi 내이메일@gmail.com"
   py radar.py                 → site\\index.html 이 생겨요
 인터넷 사이트로 매일 자동 갱신하는 방법은 README.md 를 보세요.
 
@@ -29,7 +29,10 @@ SKIP_SPAC = True           # 이름에 Acquisition 이 들어간 스팩은 빼�
 MAX_ITEM_LOOKUPS = 400     # 공시 세부 정보를 확인할 최대 기업 수
 MAX_DOCS = 250             # 본문을 읽고 요약할 최대 공시 수 (최신 순)
 PRICE_DAYS = 20            # 변동성을 계산할 거래일 수
-VOL_HI = 10                # 하루 평균 변동폭이 이 % 이상이면 빨갛게 강조
+VOL_HI = 10                # 오늘 등락률이 ±이 % 이상이면 강조
+SITE = "스톡시"            # 사이트 공식 이름
+PRO_PRICE = "월 4,900원"   # Pro 안내에 보여줄 가격 (예정)
+PRO_URL = ""               # 결제·신청 페이지 주소. 비워 두면 Pro 버튼이 "준비 중"으로 보여요
 FX = {"USD": 1.0, "CNY": 7.1, "HKD": 7.8}  # 달러 환산용 대략 환율 (1달러 = ?)
 # 화면에서 빨갛게 강조할 기준 (투자 판단 기준이 아니에요)
 LOW_RUNWAY, HIGH_WARRANT, HIGH_SHORT = 6, 20, 50
@@ -115,7 +118,7 @@ def ua():
     v = os.environ.get("SEC_UA", "").strip()
     if "@" not in v:
         print("SEC 규칙상 이름과 이메일을 밝혀야 해요. 먼저 실행하세요:")
-        print('  $env:SEC_UA="DogunBuja 내이메일@gmail.com"')
+        print('  $env:SEC_UA="Stocksi 내이메일@gmail.com"')
         sys.exit(1)
     return v
 
@@ -938,7 +941,7 @@ def build(firms, filings, meta, texts, short_days, si_date=None):
         firm["ps"], firm["pl"], firm["pr"] = short_signal(firm)
     rows.sort(key=lambda r: (r["d"], r["a"]), reverse=True)
     return {"updated": datetime.now(KST).strftime("%Y.%m.%d %H:%M"), "days": DAYS,
-            "short_days": short_days, "si_date": si_date, "max": MAX_CAP, "open": market_open(),
+            "short_days": short_days, "si_date": si_date, "max": MAX_CAP, "open": market_open(), "site": SITE, "pro": {"price": PRO_PRICE, "url": PRO_URL},
             "th": {"war": HIGH_WARRANT, "short": SIG["sv_hi"], "si": SIG["si_hi"], "vol": VOL_HI},
             "firms": sorted(firms.values(), key=lambda f: f["k"]), "items": rows}
 
@@ -978,8 +981,8 @@ def main():
 TEMPLATE = r"""<!doctype html>
 <html lang="ko"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>도군부자</title>
-<meta name="description" content="시가총액 1억 달러 미만 나스닥 기업의 공시 요약, 주가 변동성, 공매도, 워런트를 한국어로 정리해요.">
+<title>스톡시</title>
+<meta name="description" content="스톡시: 시가총액 1억 달러 미만 나스닥 기업의 공시 요약, 호재·악재, 오늘 변동, 공매도, 워런트를 한국어로 정리해요.">
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@112,800&family=Noto+Sans+KR:wght@400;600;800&display=swap" rel="stylesheet">
 <style>
 :root{color-scheme:light dark;--bg:light-dark(#fff,#0e0e0e);--ink:light-dark(#111,#f2f2f2);--mut:light-dark(#666,#9a9a9a);--line:light-dark(#e3e3e3,#2a2a2a);--red:light-dark(#e4002b,#ff4458);--pos:light-dark(#0a7a3d,#3ecf7a);--soft:light-dark(#f5f5f5,#181818);--sel:light-dark(#fff4f6,#1d0f12)}
@@ -1049,9 +1052,14 @@ td.sum{max-width:20em}
  tr.r td[data-l]:before{content:attr(data-l);display:block;font-size:11px;color:var(--mut)}
  tr.det{display:block}.det td{display:block}
 }
+.hr{display:flex;gap:14px;align-items:center}.pro-l{font:800 14px "Noto Sans KR",system-ui,sans-serif;color:#fff;background:var(--red);padding:6px 12px;text-decoration:none}
+.pro{margin-top:36px}.pg2{display:grid;grid-template-columns:minmax(0,1fr);gap:24px}@media(min-width:860px){.pg2{grid-template-columns:minmax(0,3fr) minmax(0,2fr)}}
+.pl{margin:0;padding-left:20px;line-height:1.9}.pc{border:2px solid var(--ink);padding:18px}.pp{font:800 32px Archivo,"Noto Sans KR",system-ui,sans-serif;font-stretch:112%}
+.pb2{display:block;text-align:center;font:800 16px "Noto Sans KR",system-ui,sans-serif;padding:13px;background:var(--red);color:#fff;text-decoration:none;border:0;width:100%}
+.pb2[aria-disabled=true]{background:var(--soft);color:var(--mut);cursor:default}
 footer{background:var(--ink);color:var(--bg)}footer p{margin:0 0 8px;font-size:14px;max-width:80ch}
 </style></head><body>
-<header class="band"><div class="wrap hd"><div class="logo">도군<b>부자</b></div><div class="mut" id="upd"></div></div></header>
+<header class="band"><div class="wrap hd"><div class="logo">스톡<b>시</b></div><div class="hr"><span class="mut" id="upd"></span><a class="pro-l" href="#pro">Pro</a></div></div></header>
 <main class="band"><div class="wrap">
 <div class="top">
  <div>
@@ -1076,9 +1084,15 @@ footer{background:var(--ink);color:var(--bg)}footer p{margin:0 0 8px;font-size:1
 <div class="feed sec"><h2>최근 공시 요약</h2>
  <div class="ctl" style="margin:4px 0 6px" id="ff"></div>
  <ul class="fl" id="feed"></ul></div>
+<section class="pro sec" id="pro"><div class="pg2">
+ <div><h2>스톡시 Pro</h2><p class="mut" style="margin:0 0 10px">무료 화면은 그대로 쓸 수 있어요. Pro는 놓치기 쉬운 공시를 먼저 알려주는 기능이에요.</p>
+ <ul class="pl"><li>관심종목에 새 공시가 뜨면 텔레그램으로 바로 알림</li><li>강한 악재·강한 호재가 나온 종목 즉시 알림</li><li>미국 장중 더 자주 갱신</li><li>종목별 공매도 잔고·호재·악재 이력 그래프</li></ul></div>
+ <div class="pc"><div class="pp" id="pp"></div><div class="mut" style="margin-bottom:12px">예정 가격 · 언제든 해지 가능하게 만들 예정이에요</div><div id="pbtn"></div>
+ <p class="mut" style="margin:12px 0 0;font-size:13px">Pro도 투자 권유나 종목 추천이 아니에요. 공시 정보를 더 빨리 정리해 알려주는 서비스예요.</p></div>
+</div></section>
 <div class="sec" style="margin-top:32px"><h2>숫자 읽는 법</h2>
 <p class="mut" style="margin:0 0 6px"><b>공시 신호</b>는 8-K·6-K 본문과 보도자료에서 "주식병합", "증자", "상장요건 미달·회복", "FDA 승인", "수주" 같은 표현을 찾아 만든 자동 요약이에요. <b>호재·악재 강도</b>는 내용의 종류에 규모를 더해 7단계로 정해요. 조달 금액이 시총의 몇 %인지, 주식 수가 얼마나 늘 수 있는지, 계약·자사주 매입 금액이 시총의 몇 %인지를 따지고, 공시마다 강도 근거를 적어 둬요. 호재·악재는 그런 내용이 보통 기존 주주에게 어떤 의미인지를 뜻하고, 주가 방향 예측이 아니에요. 보도자료 끝의 면책 문구는 읽지 않지만, 문장을 잘못 읽을 수 있으니 원문을 꼭 확인하세요.</p>
-<p class="mut" style="margin:0 0 6px"><b>오늘 변동</b>은 미국 장중에 갱신되면 그 시각 가격의 등락률이고, 장 마감 뒤나 주말에는 마지막 거래일 본장 종가 기준 등락률이에요. 일중 변동폭은 그날 최고가와 최저가 차이를 전날 종가로 나눈 값이에요. 20일 평균은 최근 20거래일 동안 하루 등락률의 표준편차로, "±12%"면 하루에 보통 12% 안팎으로 움직였다는 뜻이에요. 장중 가격은 지연될 수 있어요.</p>
+<p class="mut" style="margin:0 0 6px"><b>오늘 변동</b>은 미국 장중에 갱신되면 그 시각 가격의 등락률이고, 장 마감 뒤나 주말에는 마지막 거래일 본장 종가 기준 등락률이에요. 일중 변동폭은 그날 최고가와 최저가 차이를 전날 종가로 나눈 값이에요. 장중 가격은 몇 분 늦을 수 있어요.</p>
 <p class="mut" style="margin:0 0 6px"><b>시총</b>은 나스닥 사이트의 그날 값이에요. 없으면 기업이 신고한 유통시총(public float)으로 대신하고 날짜를 적어요. <b>현금</b>은 가장 최근 재무제표의 현금 및 현금성자산이에요.</p>
 <p class="mut" style="margin:0 0 6px"><b>워런트</b>는 재무 데이터(XBRL)로 신고한 미행사 워런트 합계를 발행주식 수로 나눈 값이에요. 그 뒤 증자 공시에서 새 워런트를 찾으면 "최근 공시"로 따로 적어요. 종류별로만 신고한 기업은 빠지거나 적게 나올 수 있어요.</p>
 <p class="mut" style="margin:0 0 6px"><b>공매도 잔고</b>는 FINRA가 한 달에 두 번 공개하는 공식 숫자로, 기준일로부터 1~2주 늦게 나와요. <b>거래 비율</b>은 최근 거래일 동안 FINRA에 보고된 거래량 중 공매도 비중이고 잔고와는 다른 숫자예요.</p>
@@ -1086,7 +1100,7 @@ footer{background:var(--ink);color:var(--bg)}footer p{margin:0 0 8px;font-size:1
 </div>
 </div></main>
 <footer class="band"><div class="wrap">
-<p>본 사이트는 공개된 공시와 데이터를 자동으로 정리해 보여주며 특정 종목의 매수·매도를 권유하지 않습니다. 호재·악재 표시와 빨간 강조는 정해진 규칙에 따른 표시일 뿐 투자 판단 기준이 아닙니다. 투자 판단과 그 결과의 책임은 투자자 본인에게 있으며, 원금 손실이 발생할 수 있습니다.</p>
+<p>스톡시는 공개된 공시와 데이터를 자동으로 정리해 보여주며 특정 종목의 매수·매도를 권유하지 않습니다. 호재·악재 표시와 빨간 강조는 정해진 규칙에 따른 표시일 뿐 투자 판단 기준이 아닙니다. 투자 판단과 그 결과의 책임은 투자자 본인에게 있으며, 원금 손실이 발생할 수 있습니다.</p>
 <p>출처: 미국 증권거래위원회(SEC) EDGAR, FINRA(공매도 잔고·일별 공매도 거래량), Nasdaq(상장 목록·시가총액·주가). 데이터는 지연되거나 누락·오류가 있을 수 있으니 원문을 확인하세요.</p></div></footer>
 <script>
 {
@@ -1125,7 +1139,7 @@ function rows(){const s=q.trim().toLowerCase();
  return r.sort((a,b)=>{const x=a[sk],y=b[sk];if(x==null&&y==null)return 0;if(x==null)return 1;if(y==null)return -1;return(typeof x==='string'?x.localeCompare(y):x-y)*sd});
 }
 function cell(f){
- const vol=f.tchg!=null?`<span class="v ${f.tchg>=0?'up':'dn'}">${f.tchg>=0?'+':''}${f.tchg.toFixed(1)}%</span><small>${px(f.tpx)} · ${esc(f.tlab)}</small>${f.drng!=null&&!D.open?`<small>일중 변동폭 ${f.drng.toFixed(0)}%</small>`:''}${f.vol!=null?`<small>20일 평균 ±${f.vol.toFixed(1)}% · 20일 ${f.chg>=0?'+':''}${Math.round(f.chg)}%</small>`:''}`:'<span class="v">–</span><small>주가 데이터 없음</small>';
+ const vol=f.tchg!=null?`<span class="v ${f.tchg>=0?'up':'dn'}">${f.tchg>=0?'+':''}${f.tchg.toFixed(1)}%</span><small>${px(f.tpx)} · ${esc(f.tlab)}</small>${f.drng!=null&&!D.open?`<small>일중 변동폭 ${f.drng.toFixed(0)}%</small>`:''}`:'<span class="v">–</span><small>주가 데이터 없음</small>';
  const war=f.warp!=null?`<span class="v${f.warp>=T.war?' hot':''}">${Math.round(f.warp)}%</span><small>${nf(f.war)}주${f.wpx?` · 행사가 $${(+f.wpx).toFixed(2)}`:''} · ${ym(f.ward)}</small>`:'<span class="v">–</span><small>신고 데이터 없음</small>';
  const nw=f.nw?`<small class="dn">+ 최근 공시 ${nf(f.nw)}주 (${md(f.nwd)})</small>`:'';
  const si=f.sipct!=null?`<span class="v${f.sipct>=T.si?' hot':''}">${f.sipct.toFixed(1)}%</span><small>잔고 · ${md(f.sid)} 기준${f.sich!=null?` · ${f.sich>=0?'+':''}${Math.round(f.sich)}%`:''}</small>`:f.si!=null?`<span class="v">${nf(f.si)}주</span><small>잔고 · ${md(f.sid)} 기준</small>`:'<span class="v">–</span><small>잔고 데이터 없음</small>';
@@ -1145,7 +1159,7 @@ function detail(f){
  const fl=(byCik[f.cik]||[]).map(i=>item(i,false)).join('');
  const sig=f.pl?`<div class="why"><b>공매도 몰림 신호 ${SL[f.pl]} · ${f.ps}점</b><ul>${f.pr.map(x=>`<li>${esc(x)}</li>`).join('')}</ul></div>`:'';
  return `<tr class="det"><td colspan="8">${sig}<div class="dg">
- <div><b>가격</b>${f.tpx!=null?`${px(f.tpx)} · ${esc(f.tlab)}`:'데이터 없음'}${f.lo!=null?`<br><span class="mut">20일 범위 ${px(f.lo)}–${px(f.hi)}</span>`:''}</div>
+ <div><b>가격</b>${f.tpx!=null?`${px(f.tpx)} · ${esc(f.tlab)}`:'데이터 없음'}</div>
  <div><b>공매도 잔고</b>${f.si!=null?`${nf(f.si)}주${f.sip!=null?` (직전 ${nf(f.sip)}주)`:''} · ${md(f.sid)} 기준`:'데이터 없음'}</div>
  <div><b>다 갚는 데 걸리는 일수</b>${f.dtc!=null?f.dtc.toFixed(1)+'일':'데이터 없음'}</div>
  <div><b>발행주식 수</b>${f.sh?nf(f.sh)+'주 · '+ym(f.shd):'데이터 없음'}</div>
@@ -1172,6 +1186,8 @@ document.querySelector('thead').addEventListener('click',e=>{const th=e.target.c
 $('pg').addEventListener('click',e=>{const b=e.target.closest('[data-p]');if(b){page+=+b.dataset.p;table();scrollTo({top:$('tb').getBoundingClientRect().top+scrollY-120})}});
 const tog=e=>{const tr=e.target.closest('tr.r');if(!tr||e.target.closest('a'))return;open=open===tr.dataset.c?null:tr.dataset.c;table()};
 $('tb').addEventListener('click',tog);$('tb').addEventListener('keydown',e=>{if(e.key==='Enter')tog(e)});
+$('pp').textContent=D.pro.price;
+$('pbtn').innerHTML=D.pro.url?`<a class="pb2" href="${esc(D.pro.url)}" target="_blank" rel="noopener">Pro 신청하기</a>`:'<span class="pb2" aria-disabled="true">준비 중이에요</span>';
 head();table();feed();
 }
 </script></body></html>

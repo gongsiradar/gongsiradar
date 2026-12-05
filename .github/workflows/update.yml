@@ -1,11 +1,13 @@
-name: 도군부자 업데이트
+name: 스톡시 업데이트
 
 on:
   schedule:
+    # 한국 시간 화~토 오후 3시 17분: 전날 본장 종가와 SEC·FINRA 자료가 다 나온 뒤
     - cron: "17 6 * * 2-6"
+    # 미국 장중 두 번 (한국 시간 화~토 새벽 0시 47분, 3시 47분쯤 = 미국 월~금 장중. 서머타임이어도 장중이에요)
     - cron: "47 15 * * 1-5"
     - cron: "47 18 * * 1-5"
-  workflow_dispatch: {}
+  workflow_dispatch: {}   # Actions 화면에서 버튼으로 바로 실행할 수도 있어요
 
 permissions:
   contents: read

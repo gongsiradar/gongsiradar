@@ -1,4 +1,4 @@
-# 도군부자
+# 스톡시
 
 시가총액 1억 달러 미만 나스닥 기업의 공시를 한국어로 짧게 요약하고(호재·악재 강도),
 주가 변동성, 현금, 워런트, 공매도 잔고와 몰림 신호를 함께 보여주는 사이트예요. 매일 자동으로 갱신돼요.
@@ -18,10 +18,10 @@
      (`/`를 치면 폴더가 자동으로 만들어져요). 아래 칸에 `update.yml` 내용을 붙여넣고 **Commit changes**
 4. 이메일 숨겨서 넣기: **Settings → Secrets and variables → Actions → New repository secret**
    - Name: `SEC_UA`
-   - Secret: `DogunBuja 내이메일@gmail.com`
+   - Secret: `Stocksi 내이메일@gmail.com`
    - 여기 넣은 값은 다른 사람에게 보이지 않아요. 코드에는 이메일을 절대 적지 마세요.
 5. **Settings → Pages → Build and deployment → Source**를 **GitHub Actions**로 바꾸기
-6. **Actions** 탭 → **도군부자 업데이트** → **Run workflow** → 초록색 버튼
+6. **Actions** 탭 → **스톡시 업데이트** → **Run workflow** → 초록색 버튼
 7. 10분쯤 뒤 초록 체크가 뜨면 완료. 주소는 `https://내아이디.github.io/gongsiradar/`
 
 이후에는 한국 시간 화~토 새벽 0시 47분·3시 47분(미국 장중)과 오후 3시 17분(본장 종가 뒤)에 자동으로 갱신돼요.
