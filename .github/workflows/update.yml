@@ -2,12 +2,11 @@ name: 스톡시 업데이트
 
 on:
   schedule:
-    # 한국 시간 화~토 오후 3시 17분: 전날 본장 종가와 SEC·FINRA 자료가 다 나온 뒤
+    # 전체 갱신: 한국 시간 화~토 오후 3시 17분 (전날 본장 종가와 SEC·FINRA 자료가 다 나온 뒤)
     - cron: "17 6 * * 2-6"
-    # 미국 장중 두 번 (한국 시간 화~토 새벽 0시 47분, 3시 47분쯤 = 미국 월~금 장중. 서머타임이어도 장중이에요)
-    - cron: "47 15 * * 1-5"
-    - cron: "47 18 * * 1-5"
-  workflow_dispatch: {}   # Actions 화면에서 버튼으로 바로 실행할 수도 있어요
+    # 30분 갱신: 미국 월~금 장중 30분마다 가격과 지난 30분 매집 신호만 (장중이 아니면 바로 건너뛰어요)
+    - cron: "*/30 13-21 * * 1-5"
+  workflow_dispatch: {}   # Actions 화면에서 버튼으로 바로 실행할 수도 있어요 (전체 갱신)
 
 permissions:
   contents: read
@@ -16,7 +15,7 @@ permissions:
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false   # 앞 실행을 취소하지 않고 끝날 때까지 기다려요
 
 jobs:
   build:
@@ -30,14 +29,18 @@ jobs:
         with:
           python-version: "3.12"
       - name: 사이트 만들기
-        run: python radar.py --out site
+        run: python radar.py --out site ${{ github.event.schedule == '*/30 13-21 * * 1-5' && '--quick' || '' }}
         env:
           SEC_UA: ${{ secrets.SEC_UA }}
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
+      # 30분 갱신을 건너뛴 경우(장중이 아님)에는 site 폴더가 없어서 아래 배포도 건너뛰어요
+      - if: hashFiles('site/index.html') != ''
+        uses: actions/configure-pages@v5
+      - if: hashFiles('site/index.html') != ''
+        uses: actions/upload-pages-artifact@v3
         with:
           path: site
       - id: deploy
+        if: hashFiles('site/index.html') != ''
         uses: actions/deploy-pages@v4
         continue-on-error: true
       - name: 배포가 거절되면 1분 뒤 다시 시도

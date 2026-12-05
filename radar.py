@@ -46,7 +46,9 @@ NASDAQ_LIST = "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt"
 FINRA = "https://cdn.finra.org/equity/regsho/daily/CNMSshvol{:%Y%m%d}.txt"
 FINRA_SI = "https://cdn.finra.org/equity/otcmarket/biweekly/shrt{:%Y%m%d}.csv"
 HIST = "https://api.nasdaq.com/api/quote/{}/historical?assetclass=stocks&fromdate={}&todate={}&limit=40"
-TRADES = "https://api.nasdaq.com/api/quote/{}/realtime-trades?&limit=500&fromTime=00:00"
+TRADES = "https://api.nasdaq.com/api/quote/{}/realtime-trades?&limit=1000&fromTime={}"
+BUCKETS = [f"{h:02d}:{m:02d}" for h in range(9, 16) for m in (0, 30) if (h, m) >= (9, 30)]  # 09:30 ~ 15:30
+TR_DIAG = {}  # 체결 응답 진단 (첫 응답 일부를 로그에 남겨요)
 ACC_TOP = 200        # 매집 신호를 확인할 종목 수 (오늘 많이 움직인 순)
 ACC_MIN = 10_000     # 이 주수 이상이면서
 ACC_ROUND = 1_000    # 이 단위로 딱 떨어지는 체결을 '큰 정수 체결'로 봐요
@@ -452,17 +454,27 @@ def prices(firms, folder):
     print(f"    주가 {sum(1 for f in firms.values() if 'vol' in f):,}곳 확인")
 
 
-def one_trades(ticker):
-    """nasdaq.com 최근 체결 목록 [(시각, 가격, 주수)] 시간순. 나스닥 거래소 체결만 들어 있어요."""
+def one_trades(ticker, start="09:30"):
+    """nasdaq.com 체결 목록 중 start부터 30분 칸 [(시각, 가격, 주수)] 시간순. 나스닥 거래소 체결만 들어 있어요.
+    받기에 실패하면 None, 체결이 없으면 빈 목록."""
     try:
-        d = json.loads(fetch(TRADES.format(ticker), sec=False, timeout=PRICE_TIMEOUT))
-    except Exception:
+        raw = fetch(TRADES.format(ticker, start), sec=False, timeout=PRICE_TIMEOUT)
+        d = json.loads(raw)
+    except Exception as e:
+        TR_DIAG.setdefault("error", f"{ticker} {start}: {e}")
         return None
+    rows = (d.get("data") or {}).get("rows") or []
+    if not rows:
+        TR_DIAG.setdefault("empty", f"{ticker} {start}: {raw[:300]}")
+    end = f"{int(start[:2]) + (1 if start[3:] == '30' else 0):02d}:{'00' if start[3:] == '30' else '30'}"
     out = []
-    for r in ((d.get("data") or {}).get("rows") or []):
+    for r in rows:
+        t = str(r.get("nlsTime", "")).strip()
         p, v = _pf(str(r.get("nlsPrice", "")).replace(" ", "")), _pf(r.get("nlsShareVolume"))
-        if p and v:
-            out.append((str(r.get("nlsTime", "")), p, int(v)))
+        if p and v and start <= t[:5] < end:
+            out.append((t, p, int(v)))
+    if rows and not out:
+        TR_DIAG.setdefault("filtered", f"{ticker} {start}: 받은 {len(rows)}건이 모두 칸 밖, 예: {rows[0]}")
     out.sort(key=lambda x: x[0])
     return out
 
@@ -490,30 +502,76 @@ def accumulation(trades):
             "rep": [size, rep], "ex": [[b[0], b[1], b[2]] for b in big[-6:]], "all": len(trades)}
 
 
-def acc_scan(firms):
-    """오늘 많이 움직인 종목의 체결을 보고 매집 가능성 신호를 계산해요."""
+def session_day():
+    """지금 기준으로 가장 최근(또는 진행 중인) 미국 거래일 날짜"""
+    t = et_now()
+    d = t.date()
+    if t.weekday() >= 5 or (t.hour, t.minute) < (9, 30):
+        d -= timedelta(days=1)
+    while d.weekday() >= 5:
+        d -= timedelta(days=1)
+    return d.isoformat()
+
+
+def done_buckets():
+    """끝난 30분 칸 목록. 장중이면 지금까지 끝난 칸, 아니면 하루 전체."""
+    if not market_open():
+        return list(BUCKETS)
+    t = et_now()
+    now = f"{t.hour:02d}:{t.minute:02d}"
+    return [b for b in BUCKETS if (datetime.strptime(b, "%H:%M") + timedelta(minutes=30)).strftime("%H:%M") <= now]
+
+
+def acc_scan(firms, buckets):
+    """오늘 많이 움직인 종목의 30분 칸별 체결을 보고 매집 가능성 신호를 계산해요."""
     from concurrent.futures import ThreadPoolExecutor
+    if not buckets:
+        print("    아직 끝난 30분 칸이 없어요")
+        return
+    day = session_day()
     pick = sorted([f for f in firms.values() if f.get("tabs") is not None], key=lambda f: -f["tabs"])[:ACC_TOP]
-    print(f"    큰 정수 체결(매집 신호) 확인 중 ({len(pick)}곳)...")
-    ok = 0
+    jobs = [(f, b) for f in pick for b in buckets]
+    print(f"    큰 정수 체결(매집 신호) 확인 중 ({len(pick)}곳 × 30분 칸 {len(buckets)}개, {day})...")
     with ThreadPoolExecutor(max_workers=PRICE_WORKERS) as pool:
-        probe = pick[:15]
-        res = list(pool.map(lambda f: one_trades(f["k"]), probe))
+        probe = jobs[:15]
+        res = list(pool.map(lambda j: one_trades(j[0]["k"], j[1]), probe))
         if probe and not any(res):
-            print("    ※ 체결 목록을 받지 못했어요 (매집 신호 없이 계속해요)")
+            print("    ※ 체결 목록이 비었거나 받지 못했어요 (휴장일이거나 형식이 다를 수 있어요). 매집 신호 없이 계속해요")
+            for k, v in TR_DIAG.items():
+                print(f"      진단 {k}: {v}")
             return
-        res += list(pool.map(lambda f: one_trades(f["k"]), pick[15:]))
-    et = et_now()
-    for f, tr in zip(pick, res):
+        res += list(pool.map(lambda j: one_trades(j[0]["k"], j[1]), jobs[15:]))
+    got = 0
+    for (f, b), tr in zip(jobs, res):
         if tr is None:
             continue
-        ok += 1
-        a = accumulation(tr)
-        if a:
-            a["at"] = f"미국 동부 {et:%m.%d %H:%M} 기준"
-            f["acc"], f["al"] = a, a["lvl"]
-    print(f"    체결 목록 {ok}곳 확인, 큰 정수 체결 있는 곳 {sum(1 for f in pick if f.get('acc'))}곳, "
-          f"매집 신호 {sum(1 for f in pick if (f.get('al') or 0) >= 2)}곳")
+        got += 1
+        if f.get("accd") != day:
+            f["accd"], f["accw"] = day, []
+        f["accw"] = [w for w in f["accw"] if w["w"] != b]
+        a = accumulation(tr) or {"lvl": 0, "n": 0, "sum": 0, "up": 0, "rep": [0, 0], "ex": [], "all": len(tr)}
+        a["w"] = b
+        f["accw"].append(a)
+    live = market_open()
+    for f in pick:
+        ws = sorted(f.get("accw") or [], key=lambda w: w["w"])
+        if live:  # 장중에는 아직 오지 않은 칸 기록을 지워요
+            ws = [w for w in ws if w["w"] <= buckets[-1]]
+        if not ws:
+            continue
+        f["accw"] = ws
+        last = ws[-1]
+        f["al"] = last["lvl"]                                  # 가장 최근 30분 칸
+        f["alday"] = sum(1 for w in ws if w["lvl"] >= 2)       # 오늘 매집 신호가 있었던 칸 수
+        sig = [w for w in ws if w["lvl"] >= 2]
+        f["acc"] = (sig[-1] if sig else max(ws, key=lambda w: w["n"])) if any(w["n"] for w in ws) else None
+        if not f["acc"]:
+            f.pop("acc")
+    print(f"    체결 {got}/{len(jobs)}칸 확인 · 최근 30분 매집 신호 {sum(1 for f in pick if (f.get('al') or 0) >= 2)}곳 · "
+          f"오늘 한 번이라도 신호 {sum(1 for f in pick if f.get('alday'))}곳")
+    if TR_DIAG:
+        for k, v in TR_DIAG.items():
+            print(f"      진단 {k}: {v}")
 
 
 def short_interest(firms):
@@ -1055,6 +1113,16 @@ def build(firms, filings, meta, texts, short_days, si_date=None):
             "firms": sorted(firms.values(), key=lambda f: f["k"]), "items": rows}
 
 
+def report_acc(data):
+    F = data["firms"]
+    acc = sorted([f for f in F if f.get("accw")], key=lambda f: (-(f.get("alday") or 0), -(f.get("al") or 0)))
+    print(f"매집 신호: 확인한 종목 {len(acc)} · 최근 30분 신호 {sum(1 for f in acc if (f.get('al') or 0) >= 2)} · "
+          f"오늘 한 번이라도 신호 {sum(1 for f in acc if f.get('alday'))}")
+    for f in acc[:6]:
+        ws = " ".join(f"{w['w']}:{w['lvl']}({w['n']})" for w in f["accw"])
+        print(f"   {f['k']:<6} 오늘 신호 {f.get('alday', 0)}칸 | {ws}")
+
+
 def report(data):
     """실행 기록 끝에 점검 요약을 남겨요. 규칙을 고칠 때 이걸 보고 판단해요."""
     from collections import Counter
@@ -1068,11 +1136,7 @@ def report(data):
     c = Counter(i["p"] for i in I if i.get("p") is not None)
     print(f"공시 {len(I)} · 요약 {len(read)} · 핵심 못 찾음 {len(miss)} · 강도 " +
           ", ".join(f"{k:+d}:{v}" for k, v in sorted(c.items())))
-    acc = sorted([f for f in F if f.get("acc")], key=lambda f: (-(f.get("al") or 0), -f["acc"]["n"]))
-    print(f"매집 신호 강 {sum(1 for f in acc if f['al'] == 3)} · 보통 {sum(1 for f in acc if f['al'] == 2)} · 관찰 {sum(1 for f in acc if f['al'] == 1)}")
-    for f in acc[:6]:
-        a = f["acc"]
-        print(f"   매집{f['al']} {f['k']:<6} 큰 체결 {a['n']}건 합계 {a['sum']:,}주 · 오름/같음 {a['up']}% · 같은 크기 {a['rep'][0]:,}주×{a['rep'][1]} · 체결 {a['all']}건 중")
+    report_acc(data)
     show = sorted(read, key=lambda i: i.get("p") or 0)
     for title, rows in (("악재 쪽", show[:10]), ("호재 쪽", show[::-1][:8]), ("핵심 못 찾음", miss[:8])):
         print(f"  [{title}]")
@@ -1087,14 +1151,17 @@ def main():
         pass
     p = argparse.ArgumentParser()
     p.add_argument("--out", default="site", help="결과를 저장할 폴더")
+    p.add_argument("--quick", action="store_true", help="장중 30분 갱신 (가격·매집 신호만)")
     a = p.parse_args()
     ua()
+    if a.quick and quick(a.out):
+        return
     try:
         firms = universe()
         print(f"    조건에 맞는 기업 {len(firms):,}곳")
         fundamentals(firms)
         prices(firms, os.path.dirname(os.path.abspath(__file__)))
-        acc_scan(firms)
+        acc_scan(firms, done_buckets())
         sdays = short_volume(firms)
         si_date = short_interest(firms)
         filings = [f for f in daily_filings(DAYS) if f["cik"] in firms]
@@ -1104,14 +1171,68 @@ def main():
         print("오류가 났어요:", e)
         sys.exit(1)
     data = build(firms, filings, meta, texts, sdays, si_date)
-    folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), a.out)
-    os.makedirs(folder, exist_ok=True)
-    path = os.path.join(folder, "index.html")
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(TEMPLATE.replace("__DATA__", json.dumps(data, ensure_ascii=False).replace("</", "<\\/")))
+    path = write_site(data, a.out)
     print(f"완료: 기업 {len(firms):,}곳, 공시 {len(data['items']):,}건")
     report(data)
     print("열기:", path)
+
+
+def write_site(data, out):
+    folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), out)
+    os.makedirs(folder, exist_ok=True)
+    js = json.dumps(data, ensure_ascii=False)
+    with open(os.path.join(folder, "data.json"), "w", encoding="utf-8") as f:
+        f.write(js)  # 30분 갱신 때 이 파일을 불러와서 가격·매집 신호만 바꿔요
+    path = os.path.join(folder, "index.html")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(TEMPLATE.replace("__DATA__", js.replace("</", "<\\/")))
+    return path
+
+
+def load_base(out):
+    """지금 올라가 있는 사이트의 data.json (없으면 내 컴퓨터의 site/data.json)"""
+    repo = os.environ.get("GITHUB_REPOSITORY", "")
+    if "/" in repo:
+        owner, name = repo.split("/", 1)
+        try:
+            return json.loads(fetch(f"https://{owner.lower()}.github.io/{name}/data.json", sec=False))
+        except Exception as e:
+            print("    올라가 있는 사이트 데이터를 못 받았어요:", e)
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), out, "data.json"), encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def quick(out):
+    """장중 30분 갱신: 공시 분석은 건너뛰고 현재 가격·상승률과 지난 30분 매집 신호만 새로 확인해요."""
+    if not market_open():
+        print("미국 장중이 아니라 이번 30분 갱신은 건너뛰어요")
+        return True
+    data = load_base(out)
+    if not data:
+        print("기본 데이터가 없어 전체 갱신으로 바꿀게요")
+        return False
+    firms = {f["cik"]: f for f in data["firms"]}
+    try:
+        screener()
+    except Exception as e:
+        print("    ※ 현재 가격을 받지 못했어요:", e)
+    et = et_now()
+    for f in firms.values():
+        q = QUOTES.get(f["k"])
+        if q and q[1] is not None:
+            f.update(tpx=q[0], tchg=q[1], tabs=abs(q[1]), tlab=f"장중 · 미국 동부 {et:%H:%M} 기준")
+    b = done_buckets()
+    acc_scan(firms, b[-1:] if b else [])
+    data["updated"] = datetime.now(KST).strftime("%Y.%m.%d %H:%M")
+    data["open"] = True
+    data["quick"] = b[-1] if b else ""
+    path = write_site(data, out)
+    report_acc(data)
+    print("30분 갱신 완료:", path)
+    return True
 
 
 TEMPLATE = r"""<!doctype html>
@@ -1215,6 +1336,8 @@ nav.mn a[aria-current=page]{border-color:var(--red)}nav.mn a.pro-l{border:0;colo
 .cg{display:grid;grid-template-columns:repeat(auto-fit,minmax(10.5em,1fr));gap:0 22px;margin:18px 0}.card a{color:var(--ink)}
 .cg>div{border-top:1px solid var(--line);padding:10px 0}.cg b{display:block;font-size:13px;color:var(--mut);font-weight:600}.cg .v2{font:800 20px Archivo,"Noto Sans KR",system-ui,sans-serif;font-stretch:112%}
 .accb{border-left:4px solid var(--pos);padding:4px 0 4px 14px;margin:16px 0}.accb.none{border-color:var(--line)}
+.wch{display:inline-block;font:600 12px Archivo,system-ui,sans-serif;padding:2px 6px;margin:0 4px 4px 0;border:1px solid var(--line);color:var(--mut);font-variant-numeric:tabular-nums}
+.wch.w1{background:var(--soft);color:var(--ink)}.wch.w2{color:var(--pos);border-color:var(--pos);font-weight:800}.wch.w3{background:var(--pos);border-color:var(--pos);color:#fff;font-weight:800}
 .tt{border-collapse:collapse;font-size:14px;margin-top:8px;width:auto}.tt td,.tt th{padding:4px 14px 4px 0;border-bottom:1px solid var(--line);cursor:default;font-variant-numeric:tabular-nums}
 footer{background:var(--ink);color:var(--bg)}footer p{margin:0 0 8px;font-size:14px;max-width:80ch}
 </style></head><body>
@@ -1275,7 +1398,7 @@ footer{background:var(--ink);color:var(--bg)}footer p{margin:0 0 8px;font-size:1
  <p class="mut" style="margin:12px 0 0;font-size:13px">Pro도 투자 권유나 종목 추천이 아니에요. 공시 정보를 더 빨리 정리해 알려주는 서비스예요.</p></div>
 </div></div></section>
 <div class="sec" style="margin-top:32px" id="how"><h2>숫자 읽는 법</h2>
-<p class="mut" style="margin:0 0 6px"><b>매집 신호</b>는 갱신할 때 nasdaq.com에서 받은 최근 체결 목록(나스닥 거래소 체결만)에서 1만 주 이상이면서 천 주 단위로 딱 떨어지는 큰 체결을 찾아요. 그런 체결이 3번 이상이고 3분의 2 이상이 직전 체결가보다 같거나 높은 가격이면 "매집 신호", 6번 이상이거나 같은 크기가 3번 이상 반복되면 "강한 매집 신호"예요. 누가 샀는지는 알 수 없고, 실시간이 아니라 갱신 시점의 기록이에요. 오늘 많이 움직인 상위 200개 종목만 확인해요.</p>
+<p class="mut" style="margin:0 0 6px"><b>매집 신호 (베타)</b>는 미국 장중 30분마다, 오늘 많이 움직인 상위 200개 종목의 지난 30분 체결(nasdaq.com, 나스닥 거래소 체결만)을 확인해요. 1만 주 이상이면서 천 주 단위로 딱 떨어지는 큰 체결이 3번 이상이고 3분의 2 이상이 직전 체결가보다 같거나 높은 가격이면 "매집 신호", 6번 이상이거나 같은 크기가 3번 이상 반복되면 "강한 매집 신호"예요. 종목 카드에서 오늘의 30분 칸별 기록을 볼 수 있어요. 누가 샀는지는 알 수 없고, 다른 거래소·장외 체결은 빠져 있으며, GitHub 자동 실행이 몇 분~수십 분 늦게 돌 수 있어요.</p>
 <p class="mut" style="margin:0 0 6px"><b>공시 신호</b>는 8-K·6-K 본문과 보도자료에서 "주식병합", "증자", "상장요건 미달·회복", "FDA 승인", "수주" 같은 표현을 찾아 만든 자동 요약이에요. <b>호재·악재 강도</b>는 내용의 종류에 규모를 더해 7단계로 정해요. 조달 금액이 시총의 몇 %인지, 주식 수가 얼마나 늘 수 있는지, 계약·자사주 매입 금액이 시총의 몇 %인지를 따지고, 공시마다 강도 근거를 적어 둬요. 호재·악재는 그런 내용이 보통 기존 주주에게 어떤 의미인지를 뜻하고, 주가 방향 예측이 아니에요. 보도자료 끝의 면책 문구는 읽지 않지만, 문장을 잘못 읽을 수 있으니 원문을 꼭 확인하세요.</p>
 <p class="mut" style="margin:0 0 6px"><b>오늘 변동</b>은 미국 장중에 갱신되면 그 시각 가격의 등락률이고, 장 마감 뒤나 주말에는 마지막 거래일 본장 종가 기준 등락률이에요. 일중 변동폭은 그날 최고가와 최저가 차이를 전날 종가로 나눈 값이에요. 장중 가격은 몇 분 늦을 수 있어요.</p>
 <p class="mut" style="margin:0 0 6px"><b>시총</b>은 나스닥 사이트의 그날 값이에요. 없으면 기업이 신고한 유통시총(public float)으로 대신하고 날짜를 적어요. <b>현금</b>은 가장 최근 재무제표의 현금 및 현금성자산이에요.</p>
@@ -1305,7 +1428,8 @@ const PL=['강한 악재','악재','약한 악재','중립','약한 호재','호
 const pb=(p,mix)=>p==null?'':mix&&p===0?'<span class="pb mx">혼재</span>':`<span class="pb p${p+3}">${PL[p+3]}</span>`;
 const SL=['','낮음','보통','높음'];
 const AL=['','관찰','매집 신호','강한 매집 신호'];
-const ac=f=>f.acc?`<span class="ac a${f.al}">${AL[f.al]||'큰 체결 '+f.acc.n+'건'}</span>`:'';
+const ac=f=>f.al>=2?`<span class="ac a${f.al}">최근 30분 ${AL[f.al]}</span>`:f.alday?`<span class="ac">오늘 신호 ${f.alday}칸</span>`:'';
+const wl=w=>{const[h,m]=w.split(':');return `${w}~${m==='30'?String(+h+1).padStart(2,'0')+':00':h+':30'}`};
 const F=D.firms,byCik={};D.items.forEach(i=>(byCik[i.cik]=byCik[i.cik]||[]).push(i));
 const hot={short:f=>f.pl===3,vol:f=>f.tabs!=null&&f.tabs>=T.vol,neg:f=>f.worst!=null&&f.worst<=-2,st:f=>!!f.s};
 const FIG=[['short','공매도 몰림 신호 높음'],['neg','악재 이상 공시 기업'],['vol',`오늘 ±${T.vol}% 이상 움직인 기업`],['st','나스닥 지정 기업']];
@@ -1334,7 +1458,7 @@ function cell(f){
  const sg=f.nf?`${f.worst<0?pb(f.worst):''}${f.best>0?pb(f.best):''}${!(f.worst<0)&&!(f.best>0)?`<small>공시 ${f.nf}건</small>`:`<small>악재 ${f.neg||0} · 호재 ${f.pos||0} · 공시 ${f.nf}건</small>`}${f.ls?`<small>${esc(f.ls.length>80?f.ls.slice(0,80)+'…':f.ls)}</small>`:''}`:'<small>최근 공시 없음</small>';
  return `<td><span class="tk">${esc(f.k)}</span> <small>${esc(f.n)}</small>${f.s?`<span class="st">나스닥 지정: ${esc(f.s)}</span>`:''}</td>
  <td data-l="시총"><span class="v">${usd(f.cap)}</span><small>${f.src==='cap'?'오늘':'유통시총 '+ym(f.cd)}</small></td>
- <td data-l="오늘 변동">${vol}${f.al?ac(f):''}</td>
+ <td data-l="오늘 변동">${vol}${ac(f)}</td>
  <td data-l="현금"><span class="v">${usd(f.cash)}</span><small>${f.cashp!=null?`시총의 ${Math.round(f.cashp)}% · `:''}${f.cashd?ym(f.cashd):'데이터 없음'}${f.fx?` · ${esc(f.fx)} 환산`:''}</small></td>
  <td data-l="워런트">${war}${nw}</td>
  <td data-l="공매도">${si}${sr}</td>
@@ -1380,12 +1504,12 @@ const li=(f,extra)=>`<li><span><a href="#s-${esc(f.k)}">${esc(f.k)}</a><small>${
 function home(){
  $('upd').textContent=`갱신 ${D.updated} (한국 시간) · 주가 ${D.open?'미국 장중':'본장 종가'} 기준`;
  const mv=F.filter(f=>f.tchg!=null).sort((a,b)=>b.tabs-a.tabs).slice(0,6);
- const am=F.filter(f=>f.al>=2).sort((a,b)=>b.al-a.al||b.acc.n-a.acc.n).slice(0,6);
+ const am=F.filter(f=>f.al>=2||f.alday).sort((a,b)=>(b.al||0)-(a.al||0)||(b.alday||0)-(a.alday||0)).slice(0,6);
  const sh=F.filter(f=>f.pl>=2).sort((a,b)=>b.ps-a.ps).slice(0,6);
  const st=D.items.filter(i=>i.p!=null&&Math.abs(i.p)>=2&&i.sm).slice(0,6);
  const box=(t,list,empty)=>`<div class="sec"><h2>${t}</h2><ol>${list||`<li class="mut">${empty}</li>`}</ol></div>`;
  $('hl').innerHTML=box('오늘 많이 움직인 종목',mv.map(f=>li(f,chg(f)+`<small>${esc(f.tlab||'')}</small>`)).join(''),'주가 데이터가 없어요.')
-  +box('매집 신호',am.map(f=>li(f,ac(f)+`<small>큰 체결 ${f.acc.n}건 · ${nf(f.acc.sum)}주</small>`)).join(''),'지금은 매집 신호가 없어요.')
+  +box('매집 신호 <small class="mut">베타 · 30분 단위</small>',am.map(f=>li(f,ac(f)+`<small>오늘 ${f.alday||0}칸${f.acc?' · '+wl(f.acc.w):''}</small>`)).join(''),'지금은 매집 신호가 없어요.')
   +box('공매도 몰림 신호',sh.map(f=>li(f,`<span class="sig s${f.pl}">${SL[f.pl]}</span><small>${f.ps}점</small>`)).join(''),'해당 종목이 없어요.')
   +box('강한 호재·악재 공시',st.map(i=>li(BY[i.k]||{k:i.k,n:i.c},pb(i.p,false)+`<small>${fd(i.d)}</small>`)).join(''),'최근 강한 공시가 없어요.');
 }
@@ -1393,10 +1517,13 @@ function find(v){v=String(v||'').trim();if(!v)return null;const u=v.toUpperCase(
 function card(f,v){
  if(!f){$('card').innerHTML=v?`<p class="mut" style="margin-top:18px">'${esc(v)}'는 스톡시 대상 종목에 없어요. 시총이 1억 달러를 넘었거나, 나스닥 상장 목록에 없거나, 시총 정보가 없을 수 있어요.</p>`:'<p class="mut" style="margin-top:18px">티커나 회사 이름을 넣어 보세요.</p>';return}
  const a=f.acc,fl=(byCik[f.cik]||[]).map(i=>item(i,false)).join('');
- const accb=a?`<div class="accb${f.al>=2?'':' none'}"><b>${f.al>=2?AL[f.al]:'큰 정수 체결 '+a.n+'건 (아직 매집 신호 기준 미만)'}</b>
-  <div class="mut">1만 주 이상 천 주 단위 체결 ${a.n}건 · 합계 ${a.sum.toLocaleString()}주 · 직전보다 같거나 높은 가격 ${a.up}% · 같은 크기 ${a.rep[0].toLocaleString()}주 ${a.rep[1]}번 · 체결 ${a.all}건 중 · ${esc(a.at)}</div>
+ const ws=f.accw||[];
+ const tl=ws.length?`<div style="margin:8px 0 4px">${ws.map(w=>`<span class="wch w${w.lvl}" title="큰 체결 ${w.n}건">${esc(w.w)}</span>`).join('')}</div>`:'';
+ const accb=a?`<div class="accb${a.lvl>=2?'':' none'}"><b>${a.lvl>=2?AL[a.lvl]:'큰 정수 체결 '+a.n+'건 (매집 신호 기준 미만)'} · ${esc(wl(a.w))} <span class="mut">(베타)</span></b>
+  <div class="mut">미국 동부 시간 · 1만 주 이상 천 주 단위 체결 ${a.n}건 · 합계 ${a.sum.toLocaleString()}주 · 직전보다 같거나 높은 가격 ${a.up}% · 같은 크기 ${a.rep[0].toLocaleString()}주 ${a.rep[1]}번 · 그 30분 체결 ${a.all}건 중</div>
+  ${tl}<div class="mut" style="font-size:12px">칸 색: 초록 진함 = 강한 매집 신호, 초록 테두리 = 매집 신호, 회색 = 큰 체결 적음, 흰색 = 없음 · 오늘 신호 ${f.alday||0}칸</div>
   <table class="tt"><tr><th>시각</th><th>가격</th><th>주수</th></tr>${a.ex.map(x=>`<tr><td>${esc(x[0])}</td><td>${px(x[1])}</td><td>${x[2].toLocaleString()}</td></tr>`).join('')}</table></div>`
-  :`<div class="accb none"><b>매집 신호 없음</b><div class="mut">${f.tabs!=null?'갱신 시점 체결에서 큰 정수 체결을 찾지 못했거나, 오늘 많이 움직인 상위 200개에 들지 않아 확인하지 않았어요.':'주가 데이터가 없어 확인하지 않았어요.'}</div></div>`;
+  :`<div class="accb none"><b>매집 신호 없음 <span class="mut">(베타)</span></b>${tl}<div class="mut">${ws.length?'확인한 30분 칸에서 큰 정수 체결을 찾지 못했어요.':f.tabs!=null?'오늘 많이 움직인 상위 200개에 들지 않아 확인하지 않았거나, 체결 기록을 받지 못했어요.':'주가 데이터가 없어 확인하지 않았어요.'}</div></div>`;
  $('card').innerHTML=`<div class="card"><div class="ch"><div><div class="tk2">${esc(f.k)}</div><div class="mut">${esc(f.n)}${f.s?` · <b class="dn">나스닥 지정: ${esc(f.s)}</b>`:''}</div></div>
   <div style="text-align:right"><div class="big ${f.tchg>=0?'up':'dn'}">${f.tchg!=null?(f.tchg>=0?'+':'')+f.tchg.toFixed(1)+'%':'–'}</div><div class="mut">${px(f.tpx)} · ${esc(f.tlab||'주가 데이터 없음')}${f.drng!=null&&!D.open?` · 일중 변동폭 ${f.drng.toFixed(0)}%`:''}</div></div></div>
   <div class="mut" style="margin-top:6px">실시간이 아니라 ${esc(D.updated)} (한국 시간) 갱신 기준이에요.</div>
