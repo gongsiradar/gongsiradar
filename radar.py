@@ -656,7 +656,16 @@ SIGNALS = [
      r"public offering of|private placement|at[- ]the[- ]market|securities purchase agreement", -2, "증자·주식 매각"),
     (r"minimum bid price|deficiency (letter|notice)|not in compliance with (nasdaq )?listing rule|"
      r"notification (letter )?from the listing qualifications", -2, "상장요건 미달 통지"),
-    (r"delisting determination|suspend(ed)? trading|will be delisted|hearings panel", -2, "상장폐지 절차"),
+    (r"(received|receipt of|issued) (a |the )?(staff )?delisting determination|determined to delist|"
+     r"(will|would) be suspended at the opening of business|panel (has )?(determined|denied)", -4, "상장폐지 절차"),
+    (r"panel (has )?granted|granted (the company )?(an |a )?(exception|extension)|"
+     r"additional (180|one hundred eighty)[- ](calendar[- ])?day", 1, "상장 유지 기한 연장"),
+    (r"did not (meet|achieve) (its |the )?primary (efficacy )?endpoint|failed to (meet|achieve) (its |the )?primary", -3, "임상 실패"),
+    (r"(met|achieved) (its |the )?primary (efficacy )?endpoint|statistically significant (improvement|reduction)", 3, "임상 성공"),
+    (r"reduction in (force|workforce)|workforce reduction|restructuring plan|lay ?offs?\b", -1, "구조조정·감원"),
+    (r"impairment (charge|loss)|material impairment", -1, "자산 손상"),
+    (r"increase (in )?(the )?(number of )?authorized (shares|ordinary shares|common stock)", -1, "발행 가능 주식 수 확대"),
+    (r"unregistered sales? of equity|issued .{0,60}shares .{0,60}(upon|in connection with) (the )?(conversion|exercise|settlement)", -1, "미등록 주식 발행"),
     (r"substantial doubt|going concern", -2, "계속기업 불확실성"),
     (r"event of default|forbearance agreement", -2, "채무 불이행"),
     (r"non-reliance|restate(ment)? of (its |our |the )?(previously issued )?financial", -2, "재무제표 재작성"),
@@ -665,7 +674,7 @@ SIGNALS = [
     (r"(notified|informed) .{0,60}resign|tendered (his|her) resignation", -1, "임원 사임"),
     (r"terminat(ed|ion of) .{0,40}(agreement|merger)", -1, "계약 해지"),
     (r"regained compliance|now in compliance with|has regained", 2, "상장요건 회복"),
-    (r"fda (approval|approved|clearance|cleared)|510\(k\) clearance|breakthrough (therapy|device) designation", 2, "FDA 승인·지정"),
+    (r"fda (approval|approved|clearance|cleared)|510\(k\) clearance|breakthrough (therapy|device) designation", 3, "FDA 승인·지정"),
     (r"(awarded|wins|won|secured|received) .{0,50}(contract|purchase order|order worth)", 2, "수주·계약 획득"),
     (r"share (re)?purchase program|stock buyback|share buyback", 2, "자사주 매입"),
     (r"record (quarterly |annual )?revenue|revenue (increased|grew|rose) \d", 1, "매출 증가"),
@@ -691,7 +700,7 @@ MONTHS = {m: i for i, m in enumerate(["january", "february", "march", "april", "
 # 이름표별 기본 문장 (요약에 쓰여요)
 SENT = {
     "파산 절차": "파산 절차를 시작했다는 내용이에요. 기존 주주에게 매우 중대한 일이에요.",
-    "상장폐지 절차": "상장폐지 결정이나 심리 절차와 관련된 내용이에요.",
+    "상장폐지 절차": "나스닥으로부터 상장폐지 결정을 통보받았어요. 심리를 요청하지 않으면 거래가 정지될 수 있어요.",
     "계속기업 불확실성": "회사가 계속 사업을 이어갈 수 있을지 불확실하다는 내용이 들어 있어요.",
     "채무 불이행": "빚 상환과 관련해 채무 불이행(디폴트)이나 상환 유예 내용이 있어요.",
     "재무제표 재작성": "과거 재무제표를 다시 작성해야 한다고 밝혔어요.",
@@ -708,6 +717,23 @@ SENT = {
     "제휴·라이선스": "다른 회사와 제휴나 라이선스 계약을 맺었어요.",
     "증자 철회": "증자 등록이나 공모를 철회했어요. 당장 주식이 늘어날 걱정은 줄었어요.",
     "인수합병 계약": "인수합병 관련 계약을 맺었어요. 조건은 원문에서 확인하세요.",
+    "상장 유지 기한 연장": "상장요건을 회복할 기한을 더 받았다고 밝혔어요.",
+    "임상 실패": "임상시험이 주요 목표를 달성하지 못했다고 밝혔어요.",
+    "임상 성공": "임상시험이 주요 목표를 달성했다고 밝혔어요.",
+    "구조조정·감원": "구조조정이나 인력 감축을 한다고 밝혔어요.",
+    "자산 손상": "자산 가치를 낮춰 손실로 처리한다고 밝혔어요.",
+    "발행 가능 주식 수 확대": "회사가 발행할 수 있는 주식 수를 늘렸어요. 앞으로 증자 여력이 커져요.",
+    "미등록 주식 발행": "등록하지 않은 주식을 발행했어요. 전환·행사로 주식 수가 늘었을 수 있어요.",
+}
+# 핵심을 못 찾았을 때 8-K 항목 번호로 붙이는 기본 문장
+ITEM_SENT = {
+    "1.01": "중요한 계약을 맺었다고 공시했어요.", "1.02": "중요한 계약을 끝냈다고 공시했어요.",
+    "2.01": "자산 인수나 처분을 마쳤다고 공시했어요.", "2.02": "실적을 발표했어요.",
+    "2.03": "새로운 차입·채무가 생겼다고 공시했어요.", "2.05": "사업 정리나 구조조정 비용을 공시했어요.",
+    "2.06": "자산 손상(손실 처리)을 공시했어요.", "3.02": "등록하지 않은 주식이나 증권을 발행했어요. 희석 가능성이 있어요.",
+    "3.03": "주주 권리에 영향을 주는 변경을 공시했어요.", "5.02": "임원이나 이사 변동을 공시했어요.",
+    "5.03": "정관이나 회계연도를 바꿨다고 공시했어요.", "5.07": "주주총회 결과를 공시했어요.",
+    "7.01": "투자자 설명 자료나 보도자료를 공개했어요.", "8.01": "기타 중요 사항을 공시했어요.",
 }
 
 
@@ -721,7 +747,7 @@ def _amount(t, pattern):
     return _short_usd(v) if v else None
 
 
-def analyze(form, level, text):
+def analyze(form, level, text, items=""):
     """공시 요약: (점수, 신호 pos/neg/mix/neu, 한국어 요약 문장, 이름표들, 새 워런트 수)"""
     t = text.lower()
     cut = re.search(r"forward[- ]looking statements|safe harbor|cautionary (note|statement)", t)
@@ -758,6 +784,12 @@ def analyze(form, level, text):
     wpx = f"${float(m.group(1).replace(',', '')):.2f}" if m else None
     m = re.search(r"\b(?:1|one)[- ]for[- ](\d{1,3}|[a-z]+(?:[- ][a-z]+)?) reverse", t)
     split = m.group(1) if m else None
+    rs = re.search(r"reverse (stock |share )?split|share consolidation", t)
+    maybe_split = bool(rs and not split and re.search(
+        r"(may|might|could|consider|if necessary|including|such as|whether to)[^.]{0,80}$", t[max(0, rs.start() - 120):rs.start()]))
+    if maybe_split:  # "필요하면 주식병합을 할 수 있다" 같은 조건부 문장은 약하게 봐요
+        tags = [x for x in tags if x[1] != "주식병합(역분할)"] + [(-1, "주식병합 가능성 언급")]
+        score += 1
     if split and not any(lab == "주식병합(역분할)" for _, lab in tags):
         tags.append((-2, "주식병합(역분할)"))
         score -= 0 if prospectus else 2
@@ -801,8 +833,10 @@ def analyze(form, level, text):
         out.append(f"주식 {split}주를 1주로 합치는 주식병합을 해요" + (f" ({eff}부터)." if eff else "."))
     elif "주식병합(역분할)" in labels:
         out.append("주식병합(역분할) 계획이 언급됐어요.")
+    elif "주식병합 가능성 언급" in labels:
+        out.append("요건을 회복하지 못하면 주식병합(역분할)을 할 수 있다고 밝혔어요.")
     for lab in sorted(labels, key=lambda x: -abs(next(s for s, l in tags if l == x))):
-        if lab in ("증자·주식 매각", "주식병합(역분할)", "상장요건 미달 통지") or lab not in SENT:
+        if lab in ("증자·주식 매각", "주식병합(역분할)", "주식병합 가능성 언급", "상장요건 미달 통지") or lab not in SENT:
             continue
         line = SENT[lab]
         if lab == "수주·계약 획득":
@@ -815,6 +849,8 @@ def analyze(form, level, text):
                 line = f"최대 {amt}어치 자사주를 사들이겠다고 밝혔어요."
         out.append(line)
     out = out[:3]
+    if not out and items:
+        out = [ITEM_SENT[x.strip()] for x in items.split(",") if x.strip() in ITEM_SENT][:2]
     if not out and text and not prospectus:
         out = ["눈에 띄는 핵심 내용을 찾지 못했어요. 원문을 확인하세요."]
     neg = any(s < 0 for s, _ in tags) or score < 0
@@ -902,7 +938,7 @@ def build(firms, filings, meta, texts, short_days, si_date=None):
             title += " · Item " + it.replace(",", ", ")
         sent, sm, labels, nw, p, pw = "", "", [], 0, None, []
         if acc in texts:
-            sc, sent, sm, labels, nw, extra = analyze(f["form"], l, texts[acc])
+            sc, sent, sm, labels, nw, extra = analyze(f["form"], l, texts[acc], it)
             if not w and labels:  # 6-K처럼 서류 이름만으론 모르는 공시는 본문에서 찾은 이름표를 붙여요
                 w, l = labels[0], (2 if sc < 0 else 1)
             mag, pw = magnitude(firm, extra, nw)
