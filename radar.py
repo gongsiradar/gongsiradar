@@ -1425,6 +1425,10 @@ def main():
         print("오류가 났어요:", e)
         sys.exit(1)
     data = build(firms, filings, meta, texts, sdays, si_date)
+    try:
+        track(data, "full")
+    except Exception as e:
+        print("    ※ 성적표 오류:", e)
     if PUSH_APP and PUSH_KEY:
         push_events(data, load_base(a.out), "filings")
     path = write_site(data, a.out)
@@ -1541,6 +1545,117 @@ def push_events(data, base, kind):
     print(f"    알림 {n}건 보냄 (새 일 {len(new)}건)")
 
 
+# ───────── 신호 성적표 ─────────
+HIST_DAYS = 120                                   # 이보다 오래된 기록은 지워요
+CHECKS = (("d1", 1), ("w1", 7), ("m1", 30))       # 신호가 뜬 뒤 1일·1주·1달 뒤 주가 변화
+
+
+def hist_path():
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "hist", "history.json")
+
+
+def load_hist():
+    try:
+        with open(hist_path(), encoding="utf-8") as fh:
+            return json.load(fh)
+    except Exception:
+        return {"since": datetime.now(KST).strftime("%Y-%m-%d"), "ev": {}}
+
+
+def _ret(px0, px1):
+    """주가 변화 %. 주식병합처럼 딱 떨어지는 배수로 바뀐 건 빼요."""
+    if not px0 or not px1:
+        return None
+    x = px1 / px0
+    for y in (x, 1 / x):
+        if y >= 3.5 and min(abs(y - k) / k for k in SPLIT_RATIOS) < 0.08:
+            return None
+    return round((x - 1) * 100, 1)
+
+
+def track(data, mode):
+    """신호(악재·호재 공시, 유상증자 위험 높음, 매집 신호)가 뜬 날의 주가를 적어 두고,
+    1일·1주·1달 뒤 주가와 비교해요. 결과는 hist/history.json(data 브랜치)에 쌓이고, 요약은 data['score']로 사이트에 나가요."""
+    h = load_hist()
+    ev = h.setdefault("ev", {})
+    now = datetime.now(KST)
+    today, ts = now.strftime("%Y-%m-%d"), now.isoformat(timespec="minutes")
+    F = {f["k"]: f for f in data["firms"]}
+
+    def price(k):
+        f = F.get(k)
+        if f and f.get("tpx"):
+            return f["tpx"]
+        q = QUOTES.get(k)  # 시총이 커져 목록에서 빠진 종목도 나스닥 목록 가격으로 계속 따라가요
+        return q[0] if q else None
+
+    if mode == "full":
+        for i in data["items"]:
+            p = i.get("p")
+            if p is not None and abs(p) >= 2 and f"f:{i['a']}" not in ev and price(i["k"]):
+                ev[f"f:{i['a']}"] = {"k": i["k"], "t": "neg" if p < 0 else "pos", "ts": ts, "d": today,
+                                    "px": price(i["k"]), "lab": i.get("w") or ""}
+        recent_dz = {e["k"] for e in ev.values() if e["t"] == "dz" and e["d"] >= (now - timedelta(days=45)).strftime("%Y-%m-%d")}
+        for f in data["firms"]:
+            if f.get("dl", 0) >= 2 and f["k"] not in recent_dz and f.get("tpx"):
+                ev[f"dz:{f['k']}:{today}"] = {"k": f["k"], "t": "dz", "ts": ts, "d": today, "px": f["tpx"]}
+    day = session_day()
+    for f in data["firms"]:
+        if f.get("al", 0) >= 2 and f.get("accd") == day and f.get("tpx") and f"acc:{day}:{f['k']}" not in ev:
+            ev[f"acc:{day}:{f['k']}"] = {"k": f["k"], "t": "acc", "ts": ts, "d": today, "px": f["tpx"],
+                                        "lab": kst_hm(f["acc"]["w"]) if f.get("acc") else ""}
+    # 1일·1주·1달 뒤 주가 (전체 갱신 = 본장 종가 기준으로만 채워요)
+    if mode == "full":
+        dil_labs = set(PUSH_NEG["증자·희석"])
+        for e in ev.values():
+            age = (now - datetime.fromisoformat(e["ts"])).total_seconds() / 86400
+            for key, days in CHECKS:
+                if key not in e and age >= days - 0.3:
+                    r = _ret(e["px"], price(e["k"]))
+                    if r is not None:
+                        e[key] = r
+            if e["t"] == "dz" and "off" not in e:  # 정말 증자 서류가 나왔는지
+                f = F.get(e["k"], {})
+                d0 = e["d"]
+                hit = [x for x in (f.get("atm"), f.get("s1")) if x and x >= d0]
+                hit += [f"{i['d'][:4]}-{i['d'][4:6]}-{i['d'][6:]}" for i in data["items"]
+                        if i["k"] == e["k"] and (set(i.get("lb") or []) | {i.get("w") or ""}) & dil_labs
+                        and f"{i['d'][:4]}-{i['d'][4:6]}-{i['d'][6:]}" >= d0]
+                if hit:
+                    e["off"] = min(hit)
+    cut = (now - timedelta(days=HIST_DAYS)).strftime("%Y-%m-%d")
+    h["ev"] = {k: e for k, e in ev.items() if e["d"] >= cut}
+    try:
+        os.makedirs(os.path.dirname(hist_path()), exist_ok=True)
+        with open(hist_path(), "w", encoding="utf-8") as fh:
+            json.dump(h, fh, ensure_ascii=False, separators=(",", ":"))
+    except Exception as e:
+        print("    ※ 성적표 기록을 저장하지 못했어요:", e)
+    data["score"] = score_summary(h)
+    s = data["score"]
+    print(f"    성적표: 기록 {len(h['ev'])}건 (" + ", ".join(f"{k} {v['n']}" for k, v in s["by"].items()) + ")")
+
+
+def score_summary(h):
+    by = {}
+    for t in ("neg", "pos", "dz", "acc"):
+        es = [e for e in h["ev"].values() if e["t"] == t]
+        row = {"n": len(es)}
+        for key, _ in CHECKS:
+            vs = sorted(e[key] for e in es if key in e)
+            if vs:
+                row[key] = {"n": len(vs), "avg": round(sum(vs) / len(vs), 1), "med": vs[len(vs) // 2],
+                            "down": round(sum(1 for v in vs if v < 0) / len(vs) * 100)}
+        if t == "dz":
+            old = [e for e in es if (datetime.now(KST) - datetime.fromisoformat(e["ts"])).days >= 30]
+            row["off"] = sum(1 for e in es if "off" in e)
+            row["old"], row["old_off"] = len(old), sum(1 for e in old if "off" in e)
+        by[t] = row
+    recent = sorted(h["ev"].values(), key=lambda e: e["ts"], reverse=True)[:60]
+    return {"since": h.get("since"), "by": by,
+            "recent": [{k: e[k] for k in ("k", "t", "d", "px", "lab", "d1", "w1", "m1", "off") if k in e} for e in recent]}
+
+
 def carry_acc(firms, out):
     """올라가 있는 사이트에서 같은 거래일에 쌓인 30분 매집 기록을 이어받아요."""
     base = load_base(out)
@@ -1652,6 +1767,10 @@ def quick(out):
     data["open"] = True
     data["etk"] = etk()
     data["quick"] = b[-1] if b else ""
+    try:
+        track(data, "quick")
+    except Exception as e:
+        print("    ※ 성적표 오류:", e)
     push_events(data, data, "acc")
     path = write_site(data, out)
     report_acc(data)
@@ -1663,6 +1782,7 @@ TEMPLATE = r"""<!doctype html>
 <html lang="ko"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>스톡시</title>
+<meta name="robots" content="noindex,nofollow">
 <link rel="manifest" href="manifest.json"><link rel="apple-touch-icon" href="icon-180.png">
 <meta name="theme-color" content="#111111"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="스톡시">
 <meta name="description" content="스톡시: 시가총액 1억 달러 미만 나스닥 기업의 공시 요약, 호재·악재, 오늘 변동, 공매도, 워런트를 한국어로 정리해요.">
@@ -1770,6 +1890,7 @@ nav.mn a[aria-current=page]{border-color:var(--red)}nav.mn a.pro-l{border:0;colo
 .my[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
 .rec{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 0}.rec a{font:700 13px Archivo,"Noto Sans KR",system-ui,sans-serif;padding:5px 10px;border:1px solid var(--line);color:var(--ink);text-decoration:none}
 .terms{display:grid;grid-template-columns:repeat(auto-fit,minmax(18em,1fr));gap:4px 28px;margin:0;padding:0}.terms div{border-top:1px solid var(--line);padding:10px 0}.terms dt{font-weight:800}.terms dd{margin:2px 0 0;color:var(--mut);font-size:15px}
+.sct td,.sct th{white-space:nowrap}.sct .up,.sct .dn{font-weight:800}
 .hd2{display:flex;justify-content:space-between;align-items:center;gap:10px 18px;flex-wrap:wrap}
 .hero{display:grid;grid-template-columns:minmax(0,1fr);gap:28px;align-items:end}@media(min-width:960px){.hero{grid-template-columns:minmax(0,6fr) minmax(0,5fr)}}
 .hero h1{font-size:clamp(34px,5vw,56px);margin-bottom:12px}.lead{font-size:17px;max-width:38em;margin:0 0 18px}
@@ -1796,7 +1917,7 @@ nav.mn a[aria-current=page]{border-color:var(--red)}nav.mn a.pro-l{border:0;colo
 footer{background:var(--ink);color:var(--bg)}footer p{margin:0 0 8px;font-size:14px;max-width:80ch}
 </style></head><body>
 <header class="band"><div class="wrap hd2"><a class="logo" href="#home" style="color:inherit;text-decoration:none">스톡<b>시</b></a>
-<nav class="mn" id="nav"><a href="#home">홈</a><a href="#search">종목 검색</a><a href="#list">전체 종목</a><a href="#news">공시 요약</a><a href="#acc">매집 신호</a><a href="#my">내 종목</a><a href="#alert">알림</a><a class="pro-l" href="#pro">Pro</a></nav></div></header>
+<nav class="mn" id="nav"><a href="#home">홈</a><a href="#search">종목 검색</a><a href="#list">전체 종목</a><a href="#news">공시 요약</a><a href="#acc">매집 신호</a><a href="#score">성적표</a><a href="#my">내 종목</a><a href="#alert">알림</a><a class="pro-l" href="#pro">Pro</a></nav></div></header>
 <main class="band"><div class="wrap">
 <section data-v="home" hidden>
  <div class="hero">
@@ -1843,6 +1964,11 @@ footer{background:var(--ink);color:var(--bg)}footer p{margin:0 0 8px;font-size:1
 <section data-v="news" hidden><div class="sec"><h1 style="margin-bottom:10px">최근 공시 요약</h1>
  <div class="ctl" style="margin:4px 0 6px" id="ff"></div>
  <ul class="fl feed" id="feed"></ul></div></section>
+<section data-v="score" hidden>
+ <h1>신호 성적표</h1>
+ <p class="lead">스톡시 신호가 뜬 날의 주가를 적어 두고, 1일·1주·1달 뒤 주가와 비교해 매일 기록해요. 지난 결과일 뿐 앞으로도 같다는 뜻은 아니에요.</p>
+ <div id="scv"></div>
+</section>
 <section data-v="my" hidden>
  <h1>내 종목</h1>
  <p class="lead">종목 카드의 <b>♡ 내 종목</b> 버튼으로 담은 종목이에요. 이 기기의 브라우저에만 저장돼요. 알림은 따로 <b>관심 종목 알림</b>(최대 5개)으로 켜요.</p>
@@ -2105,6 +2231,17 @@ function spark(f){const v=f.sp;if(!v||v.length<3)return '';
  return `<div class="spark"><div class="lab"><span>최근 ${v.length}거래일 종가 ${f.rsr?`<span title="주식병합 ${f.rsr}:1 반영">(병합 후 기준)</span>`:''}</span><span class="${up?'up':'dn'}" style="font-weight:800">${ch>=0?'+':''}${ch.toFixed(1)}%</span></div>
   <svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" role="img" aria-label="최근 종가 흐름"><polyline points="${pts}" fill="none" stroke="${col}" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>
   <div class="lab"><span>${esc(md(f.spd&&f.spd[0]))} · 최저 ${px(lo)}</span><span>최고 ${px(hi)} · ${esc(md(f.spd&&f.spd[1]))}</span></div></div>`}
+const SCN={neg:['악재 공시','떨어지면 맞은 쪽'],pos:['호재 공시','오르면 맞은 쪽'],dz:['유상증자 위험 높음','증자 서류가 나오면 맞은 쪽'],acc:['매집 신호 (베타)','오르면 맞은 쪽']};
+const pc=v=>v==null?'<span class="mut">–</span>':`<span class="${v>=0?'up':'dn'}">${v>=0?'+':''}${v.toFixed(1)}%</span>`;
+function scoreView(){const S=D.score;
+ if(!S||!S.recent||!S.recent.length){$('scv').innerHTML='<p class="mut">기록을 막 시작했어요. 다음 전체 갱신부터 신호가 쌓이고, 하루가 지나면 1일 뒤 결과가 채워져요.</p>';return}
+ const cell=r=>r?`${pc(r.avg)}<small class="mut" style="display:block">${r.n}건 · 떨어진 비율 ${r.down}%</small>`:'<span class="mut">아직 없음</span>';
+ const rows=Object.entries(SCN).map(([t,[nm,hint]])=>{const r=S.by[t]||{n:0};return `<tr><td><b>${nm}</b><small class="mut" style="display:block">${hint}</small></td><td>${r.n}건</td><td>${cell(r.d1)}</td><td>${cell(r.w1)}</td><td>${cell(r.m1)}</td><td>${t==='dz'?`${r.off||0}건${r.old?`<small class="mut" style="display:block">30일 지난 ${r.old}건 중 ${r.old_off}건 (${Math.round(r.old_off/r.old*100)}%)</small>`:'<small class="mut" style="display:block">30일 지난 기록 아직 없음</small>'}`:'<span class="mut">–</span>'}</td></tr>`}).join('');
+ const rec=S.recent.map(e=>{const f=BY[e.k];return `<tr><td>${esc(md(e.d))}</td><td><a href="#s-${esc(e.k)}" style="color:inherit"><b class="f">${esc(e.k)}</b></a> <span class="mut">${esc(f?(f.ko||f.n):'목록에서 빠짐')}</span></td><td>${SCN[e.t][0]}${e.lab?` <small class="mut">${esc(e.lab)}</small>`:''}</td><td>${px(e.px)}</td><td>${pc(e.d1)}</td><td>${pc(e.w1)}</td><td>${pc(e.m1)}</td><td>${e.t==='dz'?(e.off?'증자 서류 '+esc(md(e.off)):'<span class="mut">아직 없음</span>'):''}</td></tr>`}).join('');
+ $('scv').innerHTML=`<p class="mut">기록 시작 ${esc(S.since||'')} · 1일 뒤 = 다음 거래일 본장 종가, 1주·1달 뒤 = 7일·30일 뒤 갱신 때 종가 · 주식병합으로 숫자가 튄 경우는 빼요 · 시총이 커져 목록에서 빠진 종목도 계속 따라가요</p>
+ <div class="scroll"><table class="sct"><thead><tr><th>신호</th><th>기록</th><th>1일 뒤 평균</th><th>1주 뒤 평균</th><th>1달 뒤 평균</th><th>실제 증자 서류</th></tr></thead><tbody>${rows}</tbody></table></div>
+ <h2 style="margin-top:28px">최근 기록</h2>
+ <div class="scroll"><table class="sct"><thead><tr><th>날짜</th><th>종목</th><th>신호</th><th>그날 주가</th><th>1일 뒤</th><th>1주 뒤</th><th>1달 뒤</th><th></th></tr></thead><tbody>${rec}</tbody></table></div>`}
 function myView(){
  if(!my.length){$('myv').innerHTML='<p class="mut">아직 담은 종목이 없어요. 종목 검색에서 종목을 찾고 <b>♡ 내 종목</b>을 눌러 보세요.</p>';return}
  const cs=['k','tpx','tchg','tv','cap','dz','sg'];
@@ -2188,7 +2325,7 @@ $('ss').addEventListener('submit',e=>{e.preventDefault();go($('sq').value)});
 $('howto').appendChild($('how'));
 function route(){
  const h=location.hash.replace('#','')||'home';let v=h.startsWith('s-')?'search':h;
- if(!['home','search','list','news','acc','my','terms','alert','pro'].includes(v))v='home';
+ if(!['home','search','list','news','acc','score','my','terms','alert','pro'].includes(v))v='home';
  document.querySelectorAll('[data-v]').forEach(s=>s.hidden=s.dataset.v!==v);
  document.querySelectorAll('#nav a').forEach(a=>a.getAttribute('href')==='#'+v?a.setAttribute('aria-current','page'):a.removeAttribute('aria-current'));
  if(h.startsWith('s-')){const f=BY[h.slice(2).toUpperCase()];$('sq').value=f?f.k:'';card(f,h.slice(2));if(f)seen(f.k)}else if(v==='search')recUI();else if(v==='search'&&!$('card').innerHTML)card(null,'');
@@ -2210,7 +2347,7 @@ $('card').addEventListener('click',async e=>{const m=e.target.closest('[data-my]
 $('myv').addEventListener('click',e=>{const b=e.target.closest('[data-rmmy]');if(b){my=my.filter(x=>x!==b.dataset.rmmy);ls('sx_my',JSON.stringify(my));myView()}});
 addEventListener('keydown',e=>{if(e.key==='/'&&!/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)){e.preventDefault();location.hash='search';setTimeout(()=>$('sq').focus(),50)}});
 $('termv').innerHTML=TERMS.map(([t,d])=>`<div><dt>${esc(t)}</dt><dd>${esc(d)}</dd></div>`).join('');
-head();table();feed();home();accPage();myView();alertView();route();
+head();table();feed();home();accPage();scoreView();myView();alertView();route();
 }
 </script></body></html>
 """

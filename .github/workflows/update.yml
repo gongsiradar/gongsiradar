@@ -15,7 +15,7 @@ on:
         options: [full, names]
 
 permissions:
-  contents: read
+  contents: write   # 신호 성적표 기록(history.json)을 data 브랜치에 저장하려고
   pages: write
   id-token: write
 
@@ -34,6 +34,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: 신호 성적표 기록 불러오기 (data 브랜치)
+        run: |
+          if git fetch -q origin data 2>/dev/null; then git worktree add -q hist FETCH_HEAD; else mkdir -p hist; fi
       - name: 사이트 만들기
         run: python radar.py --out site ${{ github.event.schedule == '*/30 13-21 * * 1-5' && '--quick' || '' }} ${{ github.event.inputs.mode == 'names' && '--names' || '' }}
         env:
@@ -41,6 +44,20 @@ jobs:
           # 사이트를 닫아도 오는 알림 (없으면 알림 기능만 꺼진 채로 돌아가요)
           ONESIGNAL_APP_ID: ${{ secrets.ONESIGNAL_APP_ID }}
           ONESIGNAL_KEY: ${{ secrets.ONESIGNAL_KEY }}
+      - name: 신호 성적표 기록 저장
+        if: hashFiles('hist/history.json') != ''
+        continue-on-error: true
+        run: |
+          cd hist
+          git config --global user.name "stocksi-bot"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git rev-parse --git-dir >/dev/null 2>&1 || [ "$(git rev-parse --show-toplevel)" != "$PWD" ]; then
+            git init -q -b data
+            git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          fi
+          git add history.json
+          git commit -qm "성적표 기록 $(date -u +%F_%H%M)" || exit 0
+          git push -q origin HEAD:data
       # 30분 갱신을 건너뛴 경우(장중이 아님)에는 site 폴더가 없어서 아래 배포도 건너뛰어요
       - if: hashFiles('site/index.html') != ''
         uses: actions/configure-pages@v5
