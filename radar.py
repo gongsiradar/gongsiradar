@@ -39,6 +39,23 @@ PUSH_KEY = os.environ.get("ONESIGNAL_KEY", "").strip()
 PUSH_WATCH = 5             # 관심 종목 최대 개수 (OneSignal 무료 요금제는 사람마다 이름표 6개까지라 5개 + 설정 1개)
 PUSH_MIN = 2               # 관심 종목 알림: 호재·악재 강도 ±2(호재·악재) 이상
 PUSH_ALL = 3               # '강한 공시 모아 받기' 알림: ±3(강한 호재·강한 악재)만
+# 관심 종목 알림을 보낼 공시 종류. 공시에 붙은 이름표가 하나라도 여기 있고 강도가 PUSH_MIN 이상이면 보내요.
+# 주식병합, 구조조정·감원, 자산 손상, 내부통제 취약, 임원 사임은 일부러 뺐어요.
+PUSH_NEG = {
+    "상폐·파산 위험": ["파산 절차", "파산", "상장폐지 절차", "상장폐지", "상장폐지 신청", "상장요건 미달 통지",
+                  "SEC 등록 취소", "SEC 보고 중단", "연간보고서 지연", "분기보고서 지연"],
+    "증자·희석": ["증자·주식 매각", "전환증권 발행", "발행 가능 주식 수 확대", "미등록 주식 발행", "주식 발행 (미등록)",
+              "증자 (공모·ATM)", "증자 (공모가 확정)", "주주 매도 설명서", "증자 등록 신청", "증자 등록 수정",
+              "선반 등록 (증자 한도)", "선반 등록 수정", "사모 자금조달 신고", "증권 설명서"],
+    "재무·사업 위험": ["계속기업 불확실성", "채무 불이행", "채무 조기상환 사유", "재무제표 재작성", "재무제표 신뢰 불가",
+                  "임상 실패", "계약 해지"],
+}
+PUSH_POS = {
+    "임상 성공·FDA": ["임상 성공", "FDA 승인·지정"],
+    "수주·계약·제휴": ["수주·계약 획득", "제휴·라이선스", "인수합병 계약"],
+    "자사주 매입": ["자사주 매입"],
+    "위험 해소": ["상장요건 회복", "상장 유지 기한 연장", "증자 철회"],
+}
 FX = {"USD": 1.0, "CNY": 7.1, "HKD": 7.8}  # 달러 환산용 대략 환율 (1달러 = ?)
 # 화면에서 빨갛게 강조할 기준 (투자 판단 기준이 아니에요)
 LOW_RUNWAY, HIGH_WARRANT, HIGH_SHORT = 6, 20, 50
@@ -1156,7 +1173,7 @@ def build(firms, filings, meta, texts, short_days, si_date=None):
         easy = EASY_SOLVED if l == 0 else EASY_INFO if l == 1 else EASY.get(w, "")
         d = f["date"].replace("-", "")
         rows.append({"cik": f["cik"], "k": firm["k"], "c": firm["n"], "t": title, "d": d, "a": acc,
-                     "w": w, "l": l, "e": easy if w else "", "s": sent, "sm": sm, "p": p, "pw": pw,
+                     "w": w, "l": l, "e": easy if w else "", "s": sent, "sm": sm, "p": p, "pw": pw, "lb": labels,
                      "u": f"https://www.sec.gov/Archives/edgar/data/{f['cik']}/{acc.replace('-', '')}/{acc}-index.htm"})
         if l > firm.get("lv", -1):
             firm["lv"], firm["lw"] = l, w
@@ -1315,6 +1332,18 @@ def opt(flag):
     return _or([{"field": "tag", "key": "o", "relation": "=", "value": v} for v in ("s", "a", "sa") if flag in v])
 
 
+def push_kind(i):
+    """이 공시가 관심 종목 알림 대상이면 종류 이름(예: '증자·희석'), 아니면 None"""
+    p = i.get("p")
+    if p is None or abs(p) < PUSH_MIN:
+        return None
+    labs = set(i.get("lb") or []) | {i.get("w") or ""}
+    for name, ls in (PUSH_NEG if p < 0 else PUSH_POS).items():
+        if labs & set(ls):
+            return name
+    return None
+
+
 def push_events(data, base, kind):
     """새로 생긴 일(강한 공시, 매집 신호)만 골라 알림을 보내고, 보낸 기록을 data['pushed']에 남겨요."""
     if not (PUSH_APP and PUSH_KEY):
@@ -1324,18 +1353,20 @@ def push_events(data, base, kind):
     url = site_url()
     n = 0
     if kind == "filings":
-        new = [i for i in data["items"] if i.get("p") is not None and abs(i["p"]) >= PUSH_MIN and i["a"] not in sent]
+        new = [i for i in data["items"] if i["a"] not in sent and (push_kind(i) or (i.get("p") is not None and abs(i["p"]) >= PUSH_ALL))]
         if old is None:  # 알림을 처음 켠 날은 이미 지난 공시로 알림 폭탄이 가지 않게 기록만 해요
             new = []
-        PL = {-3: "강한 악재", -2: "악재", 2: "호재", 3: "강한 호재"}
+        PL = {-3: "악재", -2: "악재", -1: "악재", 1: "호재", 2: "호재", 3: "호재"}  # 무료 알림은 호재·악재만 (강도 7단계는 Pro)
         names = {f["k"]: f.get("ko") or f["n"] for f in data["firms"]}
         for i in new:
+            if not push_kind(i):
+                continue
             line = i["sm"] or i.get("e") or i["t"]
-            n += push_send(f"{i['k']} {names.get(i['k'], '')} · {PL[i['p']]} 공시", line[:150], watchers(i["k"]), f"{url}#s-{i['k']}")
+            n += push_send(f"{i['k']} {names.get(i['k'], '')} · {PL[i['p']]} ({push_kind(i)})", line[:150], watchers(i["k"]), f"{url}#s-{i['k']}")
         big = [i for i in new if abs(i["p"]) >= PUSH_ALL]
         if big:
             body = " · ".join(f"{i['k']} {PL[i['p']]}" for i in big[:8]) + (f" 외 {len(big) - 8}건" if len(big) > 8 else "")
-            n += push_send(f"오늘 강한 공시 {len(big)}건", body, opt("s"), f"{url}#news")
+            n += push_send(f"오늘 주요 호재·악재 공시 {len(big)}건", body, opt("s"), f"{url}#news")
         sent |= {i["a"] for i in data["items"]}
         keep = {i["a"] for i in data["items"]}
         sent = {x for x in sent if x in keep or x.startswith("acc:")}
@@ -1532,7 +1563,7 @@ td.sum{max-width:20em}
 .se.neg{color:var(--red);border-color:var(--red)}.se.pos{color:var(--pos);border-color:var(--pos)}.se.mix{color:var(--ink);border-color:var(--ink)}.se.neu{color:var(--mut);border-color:var(--line)}
 .pb{display:inline-block;font-weight:800;font-size:12px;padding:1px 7px;margin:0 6px 2px 0;white-space:nowrap;border:1px solid var(--line);color:var(--mut)}
 .pb.p0{background:var(--red);border-color:var(--red);color:#fff}.pb.p1{color:var(--red);border-color:var(--red)}.pb.p2{color:var(--red);border-color:light-dark(#f3b3c0,#5a2530)}
-.pb.p4{color:var(--pos);border-color:light-dark(#a8dcbf,#1f4d33)}.pb.p5{color:var(--pos);border-color:var(--pos)}.pb.p6{background:var(--pos);border-color:var(--pos);color:#fff}.pb.mx{color:var(--ink);border-color:var(--ink)}
+.pb.p4{color:var(--pos);border-color:light-dark(#a8dcbf,#1f4d33)}.pb.p5{color:var(--pos);border-color:var(--pos)}.pb.p6{background:var(--pos);border-color:var(--pos);color:#fff}.pb.mx{color:var(--ink);border-color:var(--ink)}.pb.lk{color:var(--mut);border-style:dashed;text-decoration:none;font-weight:600}
 .sig{display:inline-block;font:800 14px "Noto Sans KR",system-ui,sans-serif;padding:2px 9px;border:1px solid var(--line);white-space:nowrap}
 .sig.s3{background:var(--red);border-color:var(--red);color:#fff}.sig.s2{color:var(--red);border-color:var(--red)}
 .det td{padding:14px 12px 18px;border-bottom:2px solid var(--ink)}
@@ -1598,11 +1629,11 @@ footer{background:var(--ink);color:var(--bg)}footer p{margin:0 0 8px;font-size:1
  <div class="hero">
   <div><div class="mut" id="upd"></div>
    <h1>나스닥 소형주, 공시부터 한국어로</h1>
-   <p class="lead">스톡시는 시가총액 1억 달러 미만 나스닥 기업의 공시를 매일 읽고, 한국어 한 줄 요약과 호재·악재 강도, 오늘 변동, 공매도, 워런트, 매집 신호를 한 화면에 정리해요.</p>
+   <p class="lead">스톡시는 시가총액 1억 달러 미만 나스닥 기업의 공시를 매일 읽고, 한국어 한 줄 요약과 호재·악재, 오늘 변동, 공매도, 워런트, 매집 신호를 한 화면에 정리해요.</p>
   </div>
   <ul class="feat">
    <li><b class="n">1</b><div><b>공시 한 줄 요약</b><div class="mut">8-K·6-K 본문을 읽고 증자, 주식병합, 상장요건 같은 핵심을 한국어 문장으로 정리해요.</div></div></li>
-   <li><b class="n">2</b><div><b>호재·악재 강도</b><div class="mut">내용과 규모(시총 대비 조달 금액 등)를 함께 보고 7단계로 표시해요.</div></div></li>
+   <li><b class="n">2</b><div><b>호재·악재 판단</b><div class="mut">내용과 규모(시총 대비 조달 금액 등)를 함께 보고 호재·악재로 표시해요. Pro는 강한 호재부터 강한 악재까지 7단계와 근거까지 보여줘요.</div></div></li>
    <li><b class="n">3</b><div><b>매집·공매도 신호</b><div class="mut">큰 정수 단위 체결 반복과 공매도 잔고·거래 비율을 근거와 함께 보여줘요.</div></div></li>
   </ul>
  </div>
@@ -1644,13 +1675,13 @@ footer{background:var(--ink);color:var(--bg)}footer p{margin:0 0 8px;font-size:1
 </section>
 <section data-v="pro" hidden><div class="pro sec" style="margin-top:0"><div class="pg2">
  <div><h2>스톡시 Pro</h2><p class="mut" style="margin:0 0 10px">무료 화면은 그대로 쓸 수 있어요. Pro는 놓치기 쉬운 공시를 먼저 알려주는 기능이에요.</p>
- <ul class="pl"><li>관심종목에 새 공시가 뜨면 텔레그램으로 바로 알림</li><li>강한 악재·강한 호재가 나온 종목 즉시 알림</li><li>미국 장중 더 자주 갱신</li><li>종목별 공매도 잔고·호재·악재 이력 그래프</li></ul></div>
+ <ul class="pl"><li><b>호재·악재 강도 7단계</b> (강한 악재 ~ 강한 호재)와 강도 근거</li><li>강한 것만 골라 보기 필터</li><li>관심 종목 알림에도 강도 표시</li><li>미국 장중 더 자주 갱신</li><li>종목별 공매도 잔고·호재·악재 이력 그래프</li></ul></div>
  <div class="pc"><div class="pp" id="pp"></div><div class="mut" style="margin-bottom:12px">예정 가격 · 언제든 해지 가능하게 만들 예정이에요</div><div id="pbtn"></div>
  <p class="mut" style="margin:12px 0 0;font-size:13px">Pro도 투자 권유나 종목 추천이 아니에요. 공시 정보를 더 빨리 정리해 알려주는 서비스예요.</p></div>
 </div></div></section>
 <div class="sec" style="margin-top:32px" id="how"><h2>숫자 읽는 법</h2>
 <p class="mut" style="margin:0 0 6px"><b>매집 신호 (베타)</b>는 미국 장중 30분마다, 오늘 많이 움직인 상위 200개 종목의 지난 30분 체결(nasdaq.com, 나스닥 거래소 체결만)을 확인해요. 1만 주 이상이면서 천 주 단위로 딱 떨어지는 큰 체결이 3번 이상이고 3분의 2 이상이 직전 체결가보다 같거나 높은 가격이면 "매집 신호", 6번 이상이거나 같은 크기가 3번 이상 반복되면 "강한 매집 신호"예요. 종목 카드에서 오늘의 30분 칸별 기록을 볼 수 있어요. 누가 샀는지는 알 수 없고, 다른 거래소·장외 체결은 빠져 있으며, GitHub 자동 실행이 몇 분~수십 분 늦게 돌 수 있어요.</p>
-<p class="mut" style="margin:0 0 6px"><b>공시 신호</b>는 8-K·6-K 본문과 보도자료에서 "주식병합", "증자", "상장요건 미달·회복", "FDA 승인", "수주" 같은 표현을 찾아 만든 자동 요약이에요. <b>호재·악재 강도</b>는 내용의 종류에 규모를 더해 7단계로 정해요. 조달 금액이 시총의 몇 %인지, 주식 수가 얼마나 늘 수 있는지, 계약·자사주 매입 금액이 시총의 몇 %인지를 따지고, 공시마다 강도 근거를 적어 둬요. 호재·악재는 그런 내용이 보통 기존 주주에게 어떤 의미인지를 뜻하고, 주가 방향 예측이 아니에요. 보도자료 끝의 면책 문구는 읽지 않지만, 문장을 잘못 읽을 수 있으니 원문을 꼭 확인하세요.</p>
+<p class="mut" style="margin:0 0 6px"><b>공시 신호</b>는 8-K·6-K 본문과 보도자료에서 "주식병합", "증자", "상장요건 미달·회복", "FDA 승인", "수주" 같은 표현을 찾아 만든 자동 요약이에요. <b>호재·악재</b>는 내용의 종류에 규모를 더해 정해요. 무료 화면은 호재·악재·중립으로, Pro는 7단계 강도와 근거로 보여줘요. 조달 금액이 시총의 몇 %인지, 주식 수가 얼마나 늘 수 있는지, 계약·자사주 매입 금액이 시총의 몇 %인지를 따지고, 공시마다 강도 근거를 적어 둬요. 호재·악재는 그런 내용이 보통 기존 주주에게 어떤 의미인지를 뜻하고, 주가 방향 예측이 아니에요. 보도자료 끝의 면책 문구는 읽지 않지만, 문장을 잘못 읽을 수 있으니 원문을 꼭 확인하세요.</p>
 <p class="mut" style="margin:0 0 6px"><b>오늘 변동</b>은 미국 장중에 갱신되면 그 시각 가격의 등락률이고, 장 마감 뒤나 주말에는 마지막 거래일 본장 종가 기준 등락률이에요. 일중 변동폭은 그날 최고가와 최저가 차이를 전날 종가로 나눈 값이에요. 장중 가격은 몇 분 늦을 수 있어요.</p>
 <p class="mut" style="margin:0 0 6px"><b>PER·PBR·PSR·ROE</b>는 SEC 재무 데이터(XBRL)의 최근 연간 순이익·매출과 최근 분기말 자본을 오늘 시가총액과 나눠 계산해요. PER = 시총 ÷ 순이익(적자면 "적자"), PBR = 시총 ÷ 자본(자본이 마이너스면 "자본잠식"), PSR = 시총 ÷ 매출, ROE = 순이익 ÷ 자본이에요. 해외 기업은 대략 환율로 달러 환산했고, 회사가 데이터로 신고하지 않았으면 비어 있어요. 회사 마크는 SEC에 등록된 홈페이지의 아이콘이고, 없으면 티커 글자로 대신해요.</p>
 <p class="mut" style="margin:0 0 6px"><b>시총</b>은 나스닥 사이트의 그날 값이에요. 없으면 기업이 신고한 유통시총(public float)으로 대신하고 날짜를 적어요. <b>현금</b>은 가장 최근 재무제표의 현금 및 현금성자산이에요.</p>
@@ -1677,14 +1708,16 @@ const tg=(l,w)=>w?`<span class="tg${l>=3?'':l===2?' b':l===1?' n':' ok'}">${esc(
 const SE={neg:'부정',pos:'긍정',mix:'혼재',neu:'중립'};
 const se=s=>s?`<span class="se ${s}">${SE[s]}</span>`:'';
 const PL=['강한 악재','악재','약한 악재','중립','약한 호재','호재','강한 호재'];
-const pb=(p,mix)=>p==null?'':mix&&p===0?'<span class="pb mx">혼재</span>':`<span class="pb p${p+3}">${PL[p+3]}</span>`;
+const PRO=false; // Pro 결제·로그인이 생기면 결제한 사람만 true가 돼요. 무료는 호재·악재·중립만 보여요
+const pb=(p,mix)=>p==null?'':mix&&p===0?'<span class="pb mx">혼재</span>':PRO?`<span class="pb p${p+3}">${PL[p+3]}</span>`:p<0?'<span class="pb p1">악재</span>':p>0?'<span class="pb p5">호재</span>':'<span class="pb p3">중립</span>';
+const lockP='<a class="pb lk" href="#pro">강도 7단계는 Pro</a>';
 const SL=['','낮음','보통','높음'];
 const AL=['','관찰','매집 신호','강한 매집 신호'];
 const ac=f=>f.al>=2?`<span class="ac a${f.al}">${D.open?'최근':'마지막'} 30분 ${AL[f.al]}</span>`:f.alday?`<span class="ac">오늘 신호 ${f.alday}칸</span>`:'';
 const wl=w=>{const[h,m]=w.split(':');return `${w}~${m==='30'?String(+h+1).padStart(2,'0')+':00':h+':30'}`};
 const F=D.firms,byCik={};D.items.forEach(i=>(byCik[i.cik]=byCik[i.cik]||[]).push(i));
 const hot={short:f=>f.pl===3,vol:f=>f.tabs!=null&&f.tabs>=T.vol,neg:f=>f.worst!=null&&f.worst<=-2,st:f=>!!f.s};
-const FIG=[['short','공매도 몰림 신호 높음'],['neg','악재 이상 공시 기업'],['vol',`오늘 ±${T.vol}% 이상 움직인 기업`],['st','나스닥 지정 기업']];
+const FIG=[['short','공매도 몰림 신호 높음'],['neg','주요 악재 공시 기업'],['vol',`오늘 ±${T.vol}% 이상 움직인 기업`],['st','나스닥 지정 기업']];
 let q='',fig='',onlyN=false,sk='cap',sd=1,page=0,open=null,ff='';const PER=50;
 function head(){
  $('upd').textContent=`갱신 ${D.updated} (한국 시간)`;
@@ -1694,7 +1727,7 @@ function head(){
  const c={};D.items.forEach(i=>{if((i.s==='neg'||i.s==='pos')&&i.w){const x=c[i.w]=c[i.w]||{n:0,g:0};x.n++;if(i.s==='pos')x.g++}});
  const e=Object.entries(c).sort((a,b)=>b[1].n-a[1].n).slice(0,8),mx=e.length?e[0][1].n:1;
  $('bh').textContent=`최근 ${D.days}일 공시에서 많이 나온 내용`;
- $('leg').innerHTML=[-3,-2,-1,0,1,2,3].map(p=>pb(p)).join('');
+ $('leg').innerHTML=PRO?[-3,-2,-1,0,1,2,3].map(p=>pb(p)).join(''):[-1,0,1].map(p=>pb(p)).join('')+lockP;
  $('bars').innerHTML=e.length?e.map(([k,v])=>`<div class="row"><span>${esc(k)}</span><div class="bar"><i class="${v.g*2>v.n?'p':''}" style="width:${v.n/mx*100}%"></i></div><span class="n">${v.n}</span></div>`).join(''):'<div class="mut">해당 공시가 없어요.</div>';
 }
 function rows(){const s=q.trim().toLowerCase();
@@ -1724,7 +1757,7 @@ const MODES={v:['가치 지표',['k','tpx','tchg','cap','per','pbr','psr','roe']
 let mode='v';
 const cols=()=>MODES[mode][1];
 function cell(f){return cols().map(k=>C[k](f)).join('')}
-function item(i,co){return `<li>${co?`<span class="mut">${fd(i.d)}</span><b class="f">${esc(i.k)}</b><div>`:`<div>${fd(i.d)} · `}${pb(i.p,i.s==='mix')}${tg(i.l,i.w)}<a href="${esc(i.u)}" target="_blank" rel="noopener">${esc(i.t)}</a>${i.sm?`<div class="sm">${esc(i.sm)}</div>`:''}${i.pw&&i.pw.length?`<div class="ez">강도 근거: ${esc(i.pw.join(' · '))}</div>`:''}${i.e&&!i.sm?`<div class="ez">${esc(i.e)}</div>`:''}${co?`<div class="ez">${esc(i.c)}</div>`:''}</div></li>`}
+function item(i,co){return `<li>${co?`<span class="mut">${fd(i.d)}</span><b class="f">${esc(i.k)}</b><div>`:`<div>${fd(i.d)} · `}${pb(i.p,i.s==='mix')}${tg(i.l,i.w)}<a href="${esc(i.u)}" target="_blank" rel="noopener">${esc(i.t)}</a>${i.sm?`<div class="sm">${esc(i.sm)}</div>`:''}${PRO&&i.pw&&i.pw.length?`<div class="ez">강도 근거: ${esc(i.pw.join(' · '))}</div>`:''}${i.e&&!i.sm?`<div class="ez">${esc(i.e)}</div>`:''}${co?`<div class="ez">${esc(i.c)}</div>`:''}</div></li>`}
 function detail(f){
  const fl=(byCik[f.cik]||[]).map(i=>item(i,false)).join('');
  const sig=f.pl?`<div class="why"><b>공매도 몰림 신호 ${SL[f.pl]} · ${f.ps}점</b><ul>${f.pr.map(x=>`<li>${esc(x)}</li>`).join('')}</ul></div>`:'';
@@ -1746,7 +1779,7 @@ function table(){
  document.querySelectorAll('th').forEach(th=>th.dataset.s===sk?th.setAttribute('aria-sort',sd>0?'ascending':'descending'):th.removeAttribute('aria-sort'));
 }
 function feed(){
- $('ff').innerHTML=[['','전체'],['neg','악재'],['pos','호재'],['strong','강한 것만'],['mix','혼재']].map(([k,l])=>`<button class="chip" data-s="${k}" aria-pressed="${ff===k}">${l}</button>`).join('');
+ $('ff').innerHTML=[['','전체'],['neg','악재'],['pos','호재'],...(PRO?[['strong','강한 것만']]:[]),['mix','혼재']].map(([k,l])=>`<button class="chip" data-s="${k}" aria-pressed="${ff===k}">${l}</button>`).join('');
  const r=D.items.filter(i=>i.sm&&i.s&&(!ff||(ff==='strong'?Math.abs(i.p)===3:i.s===ff))).slice(0,50);
  $('feed').innerHTML=r.length?r.map(i=>item(i,true)).join(''):'<li class="mut">해당하는 공시가 없어요.</li>';
 }
@@ -1808,7 +1841,7 @@ function alertView(){
   <h2 style="margin-top:22px">관심 종목 <span class="mut">${watch.length} / ${P.max}</span></h2>${wl}
   <p class="mut">관심 종목에 <b>호재·악재 이상</b> 공시가 나오면 하루 1번(한국 시간 오후 3시쯤), <b>매집 신호</b>가 뜨면 미국 장중 30분마다 알려 드려요.</p></div>
  <div class="sec"><h2>모아 받기</h2>
-  <p><button class="chip" data-o="s" aria-pressed="${opt.includes('s')}">강한 호재·악재 공시 모아 받기</button></p><p class="mut">전체 종목 중 강한 호재·강한 악재 공시를 하루 1번 한 알림으로 모아 보내요.</p>
+  <p><button class="chip" data-o="s" aria-pressed="${opt.includes('s')}">주요 호재·악재 공시 모아 받기</button></p><p class="mut">전체 종목 중 영향이 큰 호재·악재 공시를 하루 1번 한 알림으로 모아 보내요.</p>
   <p><button class="chip" data-o="a" aria-pressed="${opt.includes('a')}">매집 신호 모아 받기</button></p><p class="mut">미국 장중 30분마다, 새 매집 신호가 뜬 종목을 한 알림으로 모아 보내요.</p>
   <p class="mut" style="font-size:13px;margin-top:18px">알림은 정해진 규칙으로 찾은 정보일 뿐 매수·매도 권유가 아니에요. 알림을 보내려고 이 기기의 알림 주소와 관심 종목이 알림 서비스(OneSignal)에 저장돼요. 알림을 끄려면 위에서 빼거나 브라우저 설정에서 알림을 차단하면 돼요.</p></div></div>`;
 }
@@ -1825,7 +1858,7 @@ function home(){
  $('hl').innerHTML=box('오늘 많이 움직인 종목',mv.map(f=>li(f,chg(f)+`<small>${esc(f.tlab||'')}</small>`)).join(''),'주가 데이터가 없어요.')
   +box('매집 신호 <small class="mut">베타 · 30분 단위</small>',am.map(f=>li(f,ac(f)+`<small>오늘 ${f.alday||0}칸${f.acc?' · '+wl(f.acc.w):''}</small>`)).join(''),'지금은 매집 신호가 없어요.')
   +box('공매도 몰림 신호',sh.map(f=>li(f,`<span class="sig s${f.pl}">${SL[f.pl]}</span><small>${f.ps}점</small>`)).join(''),'해당 종목이 없어요.')
-  +box('강한 호재·악재 공시',st.map(i=>li(BY[i.k]||{k:i.k,n:i.c},pb(i.p,false)+`<small>${fd(i.d)}</small>`)).join(''),'최근 강한 공시가 없어요.');
+  +box('주요 호재·악재 공시',st.map(i=>li(BY[i.k]||{k:i.k,n:i.c},pb(i.p,false)+`<small>${fd(i.d)}</small>`)).join(''),'최근 주요 공시가 없어요.');
 }
 function find(v){v=String(v||'').trim();if(!v)return null;const u=v.toUpperCase(),l=v.toLowerCase();return BY[u]||F.find(f=>(f.ko&&f.ko.includes(v))||f.n.toLowerCase().includes(l))}
 function card(f,v){
