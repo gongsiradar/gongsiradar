@@ -1249,6 +1249,13 @@ def short_signal(f):
     if f.get("dil"):
         pts += 1
         why.append(f"최근 {DAYS}일 안에 증자 관련 공시가 있어요")
+    if f.get("sho"):
+        pts += 2 if f["sho"]["n"] >= 13 else 1
+        why.append(f"Reg SHO 결제 불이행 지정 {f['sho']['n']}일째")
+    x = f.get("ftd")
+    if x and f.get("sh") and x["max"] / f["sh"] >= 0.005:
+        pts += 1
+        why.append(f"결제 불이행(FTD) 하루 최대 발행주식의 {x['max'] / f['sh'] * 100:.1f}%")
     lvl = 3 if pts >= 5 else 2 if pts >= 3 else 1 if pts >= 1 else 0
     return pts, lvl, why
 
