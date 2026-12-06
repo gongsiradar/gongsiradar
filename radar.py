@@ -1162,6 +1162,76 @@ def profiles(firms):
     print(f"    회사 홈페이지 {sum(1 for f in todo if f.get('web')):,}곳 찾음", TR_DIAG.get("profile_empty", "")[:200])
 
 
+def parse_si(text, want):
+    """FINRA 공매도 잔고 파일에서 {티커: 잔고 주식 수}"""
+    lines = [x for x in text.splitlines() if x.strip()]
+    if not lines:
+        return {}
+    sep = "|" if lines[0].count("|") > lines[0].count(",") else ","
+    head = [h.strip().strip('"').lower() for h in lines[0].split(sep)]
+    si = next((i for i, h in enumerate(head) if "symbol" in h), None)
+    ci = next((i for i, h in enumerate(head) if "current" in h and "short" in h), None)
+    if si is None or ci is None:
+        return {}
+    out = {}
+    for ln in lines[1:]:
+        row = ln.split(sep)
+        try:
+            k = row[si].strip().strip('"').upper()
+            if k in want:
+                out[k] = float(row[ci].replace(",", "").strip('"'))
+        except (IndexError, ValueError):
+            continue
+    return out
+
+
+def si_history(firms, date):
+    """공매도 잔고 추이: 반달마다 나오는 FINRA 파일을 기록해 두고(처음엔 10번 거슬러 채워요) 회사에 붙여요.
+    h['si'] = {티커: [[기준일, 발행주식 대비 %], ...]}"""
+    if not date:
+        return
+    h = load_hist()
+    hist = h.setdefault("si", {})
+    done = set(h.setdefault("si_files", []))
+    want = {f["k"]: f for f in firms.values()}
+    todo = [date] if date not in done else []
+    if len(done) < 6:  # 처음엔 지난 파일들을 거슬러 찾아요
+        d = datetime.strptime(date, "%Y-%m-%d")
+        while d > datetime.strptime(date, "%Y-%m-%d") - timedelta(days=170):
+            d -= timedelta(days=1)
+            if d.weekday() >= 5 or d.strftime("%Y-%m-%d") in done:
+                continue
+            if d.day in (12, 13, 14, 15, 16, 26, 27, 28, 29, 30, 31):  # 기준일은 보통 15일 전후·말일 전후
+                todo.append(d.strftime("%Y-%m-%d"))
+    got = 0
+    for ds in todo:
+        if ds in done:
+            continue
+        try:
+            text = fetch(FINRA_SI.format(datetime.strptime(ds, "%Y-%m-%d")), sec=False, timeout=20)
+        except Exception:
+            continue
+        vals = parse_si(text, want)
+        if not vals:
+            continue
+        for k, cur in vals.items():
+            sh = want[k].get("sh")
+            if sh:
+                lst = hist.setdefault(k, [])
+                if not any(x[0] == ds for x in lst):
+                    lst.append([ds, round(cur / sh * 100, 2)])
+        done.add(ds)
+        got += 1
+    for k in hist:
+        hist[k] = sorted(hist[k])[-12:]
+    h["si_files"] = sorted(done)[-24:]
+    save_hist(h)
+    for f in firms.values():
+        if len(hist.get(f["k"], [])) >= 2:
+            f["sih"] = hist[f["k"]]
+    print(f"    공매도 잔고 추이: 파일 {got}개 새로 받음 · 기록된 기준일 {len(done)}개")
+
+
 def short_interest(firms):
     """FINRA 공식 공매도 잔고 (한 달에 두 번, 기준일로부터 약 7영업일 뒤 공개)"""
     print("    FINRA 공매도 잔고를 찾는 중...")
@@ -2206,6 +2276,10 @@ def main():
             acc_scan(firms, done_buckets())
         sdays = short_volume(firms)
         si_date = short_interest(firms)
+        try:
+            si_history(firms, si_date)
+        except Exception as e:
+            print("    ※ 공매도 잔고 추이 오류:", e)
         filings = [f for f in daily_filings(DAYS) if f["cik"] in firms]
         meta = filing_meta(firms, filings)
         profiles(firms)
@@ -3359,6 +3433,7 @@ function pennyBlock(f){const I=f.ins||{},rows=[];
  if(rsy.length)rows.push(['최근 1년 주식병합',rsy.map(x=>`${fdi(x.d)} ${x.r?x.r+':1':'(공시일)'}`).join(' · '),f.b1?'주식병합 뒤 1년 안에 다시 30거래일 연속 $1 미만이 되면, 2025년 바뀐 규정상 회복 기간 없이 바로 상장폐지 결정 대상이 돼요':'주식병합 뒤 1년 안에 다시 $1 미만이 오래 이어지면 회복 기간 없이 상장폐지 결정 대상이 돼요',f.b1?'r':'']);
  const H=haltOf(f.k);if(H.length)rows.push(['최근 거래 정지',`${H.length}번`,H.slice(0,3).map(h=>`${h.at.slice(5).replace('-','.')} ${h.r}${h.res?' → '+h.res+' 재개':' (정지 중)'}`).join(' · '),H.some(h=>!h.res)?'r':'']);
  if(f.sho)rows.push(['Reg SHO 지정',`${fdi(f.sho.s)}부터 ${f.sho.n}일째`,'결제 불이행(주식을 제때 못 넘긴 거래)이 5거래일 넘게 쌓인 종목이에요. 13거래일 넘게 이어지면 공매도 쪽에 강제 상환 의무가 생겨 숏 스퀴즈 이야기가 자주 나와요','r']);
+ if(f.sih&&f.sih.length>=2){const S=f.sih,a=S[0][1],z=S[S.length-1][1];rows.push(['공매도 잔고 추이',`${a.toFixed(1)}% → ${z.toFixed(1)}%`,S.slice(-6).map(x=>`${fdi(x[0]).slice(5)} ${x[1].toFixed(1)}%`).join(' → ')+' (발행주식 대비, 반달마다)',z>=a*1.5&&z>=10?'r':''])}
  if(f.ftd&&f.ftd.max>=10000){const X=f.ftd;rows.push(['결제 불이행 (FTD)',`하루 최대 ${nf(X.max)}주`,`${X.per} · ${X.days}일 동안 쌓임 · 마지막 ${fdi(X.last)}${f.sh?` · 발행주식의 ${(X.max/f.sh*100).toFixed(1)}%`:''}. 판 주식을 제때 못 넘긴 양이라 공매도 압력의 단서로 보기도 해요`,f.sh&&X.max/f.sh>=0.005?'r':''])}
  if(I['144'])rows.push(['내부자 매도 예정 신고 (Form 144)',`최근 30일 ${I['144']}건`,`임원·대주주가 주식을 팔겠다고 신고했어요${I.l144?' (마지막 '+md(I.l144)+')':''}`,'r']);
  const T=f.itr;
