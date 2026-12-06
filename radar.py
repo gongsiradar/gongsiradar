@@ -3282,12 +3282,13 @@ const C={
  warp:f=>`<td data-l="워런트">${f.warp!=null?`<span class="v${f.warp>=T.war?' hot':''}">${Math.round(f.warp)}%</span><small>${nf(f.war)}주${f.wpx?` · 행사가 $${(+f.wpx).toFixed(2)}`:''} · ${ym(f.ward)}</small>`:'<span class="v">–</span><small>신고 데이터 없음</small>'}${f.nw?`<small class="dn">+ 최근 공시 ${nf(f.nw)}주 (${md(f.nwd)})</small>`:''}</td>`,
  sipct:f=>`<td data-l="공매도">${f.sipct!=null?`<span class="v${f.sipct>=T.si?' hot':''}">${f.sipct.toFixed(1)}%</span><small>잔고 · ${md(f.sid)} 기준${f.sich!=null?` · ${f.sich>=0?'+':''}${Math.round(f.sich)}%`:''}</small>`:f.si!=null?`<span class="v">${nf(f.si)}주</span><small>잔고 · ${md(f.sid)} 기준</small>`:'<span class="v">–</span><small>잔고 데이터 없음</small>'}${f.sr!=null?`<small>거래 비율 ${Math.round(f.sr)}%${f.srp!=null?` (전 ${Math.round(f.srp)}%)`:''}</small>`:''}</td>`,
  ps:f=>`<td data-l="몰림 신호">${f.pl?`<span class="sig s${f.pl}">${SL[f.pl]}</span><small>${esc(f.pr[0])}${f.pr.length>1?` 외 ${f.pr.length-1}개`:''}</small>`:'<small>해당 없음</small>'}</td>`,
+ dlst:f=>`<td data-l="상폐·급락">${delistHi(f)?'<span class="v dz l3">상폐 위험</span>':f.b1>=30?`<span class="v">$1↓ ${f.b1}일</span>`:'<span class="v">–</span>'}<small>${[f.b1>=30&&delistHi(f)?`$1 미만 ${f.b1}일`:'',f.pdn?`급락 이력 ${f.pdn}번`:'',recentRS(f).length?`병합 ${recentRS(f).length}번`:''].filter(Boolean).join(' · ')}</small></td>`,
  tv:f=>`<td data-l="거래량"><span class="v">${f.tv?nf(f.tv)+'주':'–'}</span><small>${f.tvl?usd(f.tvl):''}${f.rv?' · 평소 '+f.rv+'배':''}</small></td>`,
  dz:f=>`<td data-l="유상증자 위험">${f.dl>=2?`<span class="v dz l3">높음</span><small>${esc((f.dr||[])[0]||'')}</small>`:'<span class="v">–</span>'}</td>`,
  sg:f=>`<td data-l="호재·악재" class="sum">${f.nf?`${f.worst<0?pb(f.worst):''}${f.best>0?pb(f.best):''}${!(f.worst<0)&&!(f.best>0)?`<small>공시 ${f.nf}건</small>`:`<small>악재 ${f.neg||0} · 호재 ${f.pos||0} · 공시 ${f.nf}건</small>`}${f.ls?`<small>${esc(f.ls.length>80?f.ls.slice(0,80)+'…':f.ls)}</small>`:''}`:'<small>최근 공시 없음</small>'}</td>`,
 };
-const HD={k:'종목',tpx:'주가',tchg:'오늘 변동',tv:'거래량',cap:'시총',per:'PER',pbr:'PBR',psr:'PSR',roe:'ROE',cashp:'현금 (시총 대비)',warp:'워런트',sipct:'공매도',ps:'몰림 신호',dz:'유상증자 위험',sg:'호재·악재'};
-const MODES={v:['가치 지표',['k','tpx','tchg','tv','cap','per','pbr','psr','roe']],r:['위험 지표',['k','tchg','dz','cashp','warp','sipct','ps','sg']]};
+const HD={k:'종목',tpx:'주가',tchg:'오늘 변동',tv:'거래량',cap:'시총',per:'PER',pbr:'PBR',psr:'PSR',roe:'ROE',cashp:'현금 (시총 대비)',warp:'워런트',sipct:'공매도',ps:'몰림 신호',dz:'유상증자 위험',dlst:'상폐·급락',sg:'호재·악재'};
+const MODES={v:['가치 지표',['k','tpx','tchg','tv','cap','per','pbr','psr','roe']],r:['위험 지표',['k','tchg','dz','dlst','cashp','warp','sipct','ps','sg']]};
 let mode='v';
 const cols=()=>MODES[mode][1];
 function cell(f){return cols().map(k=>C[k](f)).join('')}
@@ -3643,6 +3644,7 @@ $('card').addEventListener('click',async e=>{const b=e.target.closest('[data-w]'
 $('alv').addEventListener('click',async e=>{const b=e.target.closest('button');if(!b)return;
  if(b.dataset.on){await turnOn('amsg')}else if(b.dataset.o){const x=b.dataset.o;if(!opt.includes(x)&&!await turnOn('amsg'))return;opt=opt.includes(x)?opt.replace(x,''):(opt+x).split('').sort().join('');await save()}else if(b.dataset.rm){await toggleW(b.dataset.rm,'amsg')}
  alertView()});
+F.forEach(f=>{f.dlst=(delistHi(f)?10000:0)+(f.b1||0)+(f.pdn||0)*5||null});
 fltUI();
 $('card').addEventListener('input',e=>{if(e.target.id==='dca'||e.target.id==='dcp')dcRun();if(e.target.id==='memo'){const k=e.target.dataset.k,v=e.target.value.slice(0,500);if(v)memos[k]=v;else delete memos[k];ls('sx_memo',JSON.stringify(memos))}});
 $('calf').addEventListener('click',e=>{const b=e.target.closest('[data-cf]');if(b){calF=b.dataset.cf;calView()}});
