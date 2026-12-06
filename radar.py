@@ -273,6 +273,87 @@ def earnings(firms, days=14):
     return out
 
 
+HALTS = "https://www.nasdaqtrader.com/rss.aspx?feed=tradehalts"
+HALT_KO = {"T1": "뉴스 발표 대기", "T2": "뉴스 발표", "T3": "뉴스 공개·재개 대기", "T5": "단일 종목 거래 일시정지",
+           "T6": "비정상적 시장 움직임", "T7": "호가 문제", "T8": "ETF 관련", "T12": "나스닥 추가 정보 요청",
+           "H4": "상장 요건 미준수", "H9": "공시 미제출", "H10": "SEC 거래 정지", "H11": "규제 관련 우려",
+           "O1": "운영상 정지", "IPO1": "IPO 미개시", "M1": "기업 활동", "M2": "호가 불가",
+           "LUDP": "변동성 일시정지 (LULD)", "LUDS": "변동성 일시정지 (LULD)", "MWC1": "시장 전체 서킷브레이커",
+           "MWC2": "시장 전체 서킷브레이커", "MWC3": "시장 전체 서킷브레이커", "MWC0": "시장 전체 서킷브레이커"}
+HALT_BIG = {"T1", "T12", "H4", "H9", "H10", "H11", "T6"}  # 알림을 보낼 만한 정지 (변동성 일시정지는 너무 잦아서 빼요)
+
+
+def trade_halts(tickers):
+    """나스닥 트레이더의 거래 정지 목록(최근 며칠)에서 스톡시 종목만 골라요. 시각은 한국 시간으로."""
+    try:
+        x = fetch(HALTS, sec=False, timeout=20)
+    except Exception as e:
+        print("    ※ 거래 정지 목록을 받지 못했어요:", e)
+        return None
+    out = []
+    for it in re.findall(r"<item>(.*?)</item>", x, re.S):
+        g = lambda tag: htmllib.unescape((re.search(rf"<ndaq:{tag}>(.*?)</ndaq:{tag}>", it, re.S) or [None, ""])[1]).strip()
+        sym = g("IssueSymbol").upper()
+        if sym not in tickers:
+            continue
+        code = g("ReasonCode")
+        d, t = g("HaltDate"), g("HaltTime")
+        rd, rt = g("ResumptionDate"), g("ResumptionTradeTime")
+        try:
+            et = datetime.strptime(f"{d} {t[:8]}", "%m/%d/%Y %H:%M:%S")
+            k = et + timedelta(hours=etk())
+            hk = k.strftime("%Y-%m-%d %H:%M")
+        except Exception:
+            hk = f"{d} {t}"
+        res = ""
+        if rt:
+            try:
+                res = (datetime.strptime(f"{rd} {rt[:8]}", "%m/%d/%Y %H:%M:%S") + timedelta(hours=etk())).strftime("%H:%M")
+            except Exception:
+                res = rt
+        out.append({"k": sym, "at": hk, "c": code, "r": HALT_KO.get(code, code), "res": res})
+    out.sort(key=lambda h: h["at"], reverse=True)
+    print(f"    거래 정지 목록: 스톡시 종목 {len(out)}건 (정지 중 {sum(1 for h in out if not h['res'])}건)")
+    return out
+
+
+SHO = "https://www.nasdaqtrader.com/dynamic/symdir/regsho/nasdaqth{}.txt"
+
+
+def reg_sho(tickers, h):
+    """Reg SHO 결제 불이행 누적 종목(threshold list): 5거래일 연속 결제 불이행이 일정 규모를 넘은 종목.
+    며칠째 올라 있는지 기록해요 (h['sho'] = {티커: {s: 처음 날, n: 일수, last: 마지막 날}})."""
+    sho = h.setdefault("sho", {})
+    today = datetime.now(KST).date()
+    for back in range(0, 6):
+        d = today - timedelta(days=back)
+        if d.weekday() >= 5:
+            continue
+        try:
+            x = fetch(SHO.format(d.strftime("%Y%m%d")), sec=False, timeout=15)
+        except Exception:
+            continue
+        syms = {ln.split("|")[0].strip().upper() for ln in x.splitlines()[1:] if "|" in ln and not ln.startswith("File Creation")}
+        syms.discard("")
+        if not syms:
+            continue
+        ds = str(d)
+        if h.get("sho_day") != ds:
+            for k in list(sho):
+                if k not in syms:
+                    del sho[k]  # 목록에서 빠지면 기록도 지워요
+            for k in syms & tickers:
+                e = sho.setdefault(k, {"s": ds, "n": 0, "last": ""})
+                if e["last"] != ds:
+                    e["n"] += 1
+                    e["last"] = ds
+            h["sho_day"] = ds
+        print(f"    Reg SHO 지정 목록 {ds}: 전체 {len(syms)}곳 · 스톡시 종목 {len(syms & tickers)}곳")
+        return sho
+    print("    ※ Reg SHO 지정 목록을 받지 못했어요")
+    return sho
+
+
 def screener():
     d = json.loads(fetch(SCREENER, sec=False))
     out = {}
@@ -1941,12 +2022,24 @@ def main():
             pump_history(firms)
         except Exception as e:
             print("    ※ 급등 후 급락 이력 오류:", e)
+        tick = {f["k"] for f in firms.values()}
+        try:
+            h = load_hist()
+            sho = reg_sho(tick, h)
+            save_hist(h)
+            for f in firms.values():
+                if f["k"] in sho:
+                    f["sho"] = {"s": sho[f["k"]]["s"], "n": sho[f["k"]]["n"]}
+        except Exception as e:
+            print("    ※ Reg SHO 오류:", e)
+        halts = trade_halts(tick) or []
     except Exception as e:
         print("오류가 났어요:", e)
         sys.exit(1)
     data = build(firms, filings, meta, texts, sdays, si_date)
     data["earn"] = earn
     data["bio"] = bio
+    data["halts"] = halts
     base = load_base(a.out) or {}
     if base.get("fast"):
         data["fast"] = base["fast"]  # 30분 공시 확인이 어디까지 봤는지 이어받아요
@@ -2232,6 +2325,24 @@ def score_summary(h):
             "recent": [{k: e[k] for k in ("k", "t", "d", "px", "lab", "d1", "w1", "m1", "off") if k in e} for e in recent]}
 
 
+def push_halts(data):
+    """관심 종목이 뉴스 대기·SEC 정지 같은 큰 사유로 거래 정지되면 알려요 (변동성 일시정지는 빼요)."""
+    if not (PUSH_APP and PUSH_KEY):
+        return
+    sent = set(data.get("pushed") or [])
+    names = {f["k"]: f.get("ko") or f["n"] for f in data["firms"]}
+    n = 0
+    for hl in data.get("halts") or []:
+        key = f"acc:{session_day()}:halt:{hl['k']}:{hl['at']}"
+        if hl["c"] in HALT_BIG and key not in sent and hl["at"][:10] >= str(datetime.now(KST).date() - timedelta(days=1)):
+            n += push_send(f"{hl['k']} {names.get(hl['k'], '')} · 거래 정지", f"{hl['at'][11:]} (한국 시간) · 사유: {hl['r']}",
+                           watchers(hl["k"]), f"{site_url()}#s-{hl['k']}")
+            sent.add(key)
+    data["pushed"] = sorted(sent)
+    if n:
+        print(f"    거래 정지 알림 {n}건")
+
+
 def carry_acc(firms, out):
     """올라가 있는 사이트에서 같은 거래일에 쌓인 30분 매집 기록을 이어받아요."""
     base = load_base(out)
@@ -2419,6 +2530,9 @@ def quick(out):
             set_volume(f, True)
         b = done_buckets()
         acc_scan(firms, b[-1:] if b else [])
+        hl = trade_halts({f["k"] for f in firms.values()})
+        if hl is not None:
+            data["halts"] = hl
     try:
         nf = fast_filings(data)
     except Exception as e:
@@ -2442,6 +2556,7 @@ def quick(out):
         push_events(data, data, "filings")
     if is_open:
         push_events(data, data, "acc")
+        push_halts(data)
     path = write_site(data, out)
     if is_open:
         report_acc(data)
@@ -2858,7 +2973,7 @@ function alertView(){
  <div class="sec"><p class="alst${on?' on':''}">${on?'이 기기에서 알림을 받고 있어요':'이 기기는 아직 알림이 꺼져 있어요'}</p>
   ${on?'':`<button class="pb2" data-on="1" style="max-width:340px">알림 켜기</button>`}${iosBox}<p class="amsg" id="amsg"></p>
   <h2 style="margin-top:22px">관심 종목 <span class="mut">${watch.length} / ${P.max}</span></h2>${wl}
-  <p class="mut">관심 종목에 <b>호재·악재 이상</b> 공시가 나오면 하루 1번(한국 시간 오후 3시쯤), <b>매집 신호</b>가 뜨면 미국 장중 30분마다 알려 드려요. 장중 <b>+30% 넘게 급등</b>하는데 <b>유상증자 위험 높음</b> 종목이면 그날 1번 알려 드려요.</p></div>
+  <p class="mut">관심 종목에 <b>호재·악재 이상</b> 공시가 나오면 하루 1번(한국 시간 오후 3시쯤), <b>매집 신호</b>가 뜨면 미국 장중 30분마다 알려 드려요. 장중 <b>+30% 넘게 급등</b>하는데 <b>유상증자 위험 높음</b> 종목이면 그날 1번 알려 드려요. 뉴스 대기·SEC 정지 같은 큰 사유로 <b>거래 정지</b>되면 바로 알려 드려요.</p></div>
  <div class="sec"><h2>모아 받기</h2>
   <p><button class="chip" data-o="s" aria-pressed="${opt.includes('s')}">주요 호재·악재 공시 모아 받기</button></p><p class="mut">전체 종목 중 영향이 큰 호재·악재 공시를 하루 1번 한 알림으로 모아 보내요.</p>
   <p><button class="chip" data-o="a" aria-pressed="${opt.includes('a')}">매집 신호 모아 받기</button></p><p class="mut">미국 장중 30분마다, 새 매집 신호가 뜬 종목을 한 알림으로 모아 보내요.</p>
@@ -2882,6 +2997,7 @@ function home(){
   +box(`거래량 많은 종목 <small class="mut">${vt}</small>`,vo.map(f=>li(f,`<b>${nf(f.tv)}주</b><small>${f.rv?`평소의 ${f.rv>=10?Math.round(f.rv):f.rv}배 · `:''}${chg(f)||''}</small>`)).join(''),'거래량 데이터가 없어요.')
   +box('위험 주식 <small class="mut">악재·공매도·급락·상폐 위험</small>',rk.map(f=>li(f,`${bad(f)?'<span class="pb p1">악재</span>':''}${shorty(f)?'<span class="pb p1">공매도 많음</span>':''}${pumpy(f)?'<span class="pb p1">급락 이력</span>':''}${dly(f)?'<span class="pb p1">상폐 위험</span>':''}<small>${f.sipct!=null?'공매도 잔고 '+f.sipct.toFixed(0)+'%':''}</small>`)).join(''),'해당 종목이 없어요.')
   +box(`거래대금 많은 종목 <small class="mut">${vt}</small>`,vl.map(f=>li(f,`<b>${usd(f.tvl)}</b><small>${chg(f)||''}</small>`)).join(''),'거래대금 데이터가 없어요.')
+  +box('최근 거래 정지 <small class="mut">한국 시간</small>',(D.halts||[]).slice(0,6).map(h=>li(BY[h.k]||{k:h.k,n:''},`<span class="pb ${h.res?'p3':'p1'}">${h.res?'재개':'정지 중'}</span><small>${esc(h.at.slice(5).replace('-','.'))} · ${esc(h.r)}</small>`)).join(''),'최근 거래 정지가 없어요.')
   +box('주요 호재·악재 공시',st.map(i=>li(BY[i.k]||{k:i.k,n:i.c},pb(i.p,false)+`<small>${fd(i.d)}</small>`)).join(''),'최근 주요 공시가 없어요.')
   +box('공매도 몰림 신호',sh.map(f=>li(f,`<span class="sig s${f.pl}">${SL[f.pl]}</span><small>${f.sipct!=null?'잔고 '+f.sipct.toFixed(0)+'%':''}${f.sr!=null?' · 거래 비율 '+Math.round(f.sr)+'%':''}</small>`)).join(''),'해당 종목이 없어요.')
   +box('유상증자 위험 높은 종목',dz.map(f=>li(f,`<span class="dz l3">위험 높음</span><small>${chg(f)||'–'}</small>`)).join(''),'해당 종목이 없어요.');
@@ -2900,6 +3016,8 @@ function flags(f){const a=[];
  if(f.best!=null&&f.best>=2)a.push(['최근 호재 공시','g']);
  if(f.al>=2)a.push([AL[f.al],'g']);
  if(f.pdn)a.push([`급등 후 급락 ${f.pdn}번 (1년)`,'r']);
+ const H=haltOf(f.k);if(H.length&&!H[0].res)a.push([`거래 정지 중 · ${H[0].r}`,'r']);else if(H.length)a.push([`최근 거래 정지 ${H.length}번`,'']);
+ if(f.sho)a.push([`Reg SHO 지정 ${f.sho.n}일째`,'r']);
  if(delistHi(f))a.push(['상장폐지 위험 높음','r']);
  if(f.b01)a.push([`$0.10 이하 ${f.b01}거래일`,'r']);
  else if(f.b1>=30)a.push([`$1 미만 ${f.b1}거래일 연속`,'r']);
@@ -2943,6 +3061,7 @@ function scoreView(){const S=D.score;
  <div class="scroll"><table class="sct"><thead><tr><th>신호</th><th>기록</th><th>1일 뒤 평균</th><th>1주 뒤 평균</th><th>1달 뒤 평균</th><th>실제 증자 서류</th></tr></thead><tbody>${rows}</tbody></table></div>
  <h2 style="margin-top:28px">최근 기록</h2>
  <div class="scroll"><table class="sct"><thead><tr><th>날짜</th><th>종목</th><th>신호</th><th>그날 주가</th><th>1일 뒤</th><th>1주 뒤</th><th>1달 뒤</th><th></th></tr></thead><tbody>${rec}</tbody></table></div>`}
+const haltOf=k=>(D.halts||[]).filter(h=>h.k===k);
 const fdi=d=>{const x=String(d||'').split('-');return x.length===3?`${x[0]}.${+x[1]}.${+x[2]}`:esc(d)};
 const yAgo=(()=>{const d=new Date();d.setFullYear(d.getFullYear()-1);return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`})();
 const recentRS=f=>(f.rsy||[]).filter(x=>x.d>=yAgo).sort((a,b)=>a.d<b.d?-1:1);
@@ -2953,6 +3072,8 @@ function pennyBlock(f){const I=f.ins||{},rows=[];
   rows.push(['$1 미만 (종가)',`${f.b1s?fdi(f.b1s)+'부터 ':''}약 ${f.b1}거래일`,lv[1],lv[0]])}
  if(f.b01)rows.push(['$0.10 이하 (종가)',`${f.b01s?fdi(f.b01s)+'부터 ':''}약 ${f.b01}거래일`,f.b01>=10?'10거래일 연속 $0.10 이하라 나스닥 규정상 회복 기간 없이 상장폐지 결정 대상이 될 수 있어요':'10거래일 연속 $0.10 이하가 되면 회복 기간 없이 상장폐지 결정 대상이에요','r']);
  if(rsy.length)rows.push(['최근 1년 주식병합',rsy.map(x=>`${fdi(x.d)} ${x.r}:1`).join(' · '),f.b1?'주식병합 뒤 1년 안에 다시 30거래일 연속 $1 미만이 되면, 2025년 바뀐 규정상 회복 기간 없이 바로 상장폐지 결정 대상이 돼요':'주식병합 뒤 1년 안에 다시 $1 미만이 오래 이어지면 회복 기간 없이 상장폐지 결정 대상이 돼요',f.b1?'r':'']);
+ const H=haltOf(f.k);if(H.length)rows.push(['최근 거래 정지',`${H.length}번`,H.slice(0,3).map(h=>`${h.at.slice(5).replace('-','.')} ${h.r}${h.res?' → '+h.res+' 재개':' (정지 중)'}`).join(' · '),H.some(h=>!h.res)?'r':'']);
+ if(f.sho)rows.push(['Reg SHO 지정',`${fdi(f.sho.s)}부터 ${f.sho.n}일째`,'결제 불이행(주식을 제때 못 넘긴 거래)이 5거래일 넘게 쌓인 종목이에요. 13거래일 넘게 이어지면 공매도 쪽에 강제 상환 의무가 생겨 숏 스퀴즈 이야기가 자주 나와요','r']);
  if(I['144'])rows.push(['내부자 매도 예정 신고 (Form 144)',`최근 30일 ${I['144']}건`,`임원·대주주가 주식을 팔겠다고 신고했어요${I.l144?' (마지막 '+md(I.l144)+')':''}`,'r']);
  if(I['4'])rows.push(['내부자 거래 신고 (Form 4)',`최근 30일 ${I['4']}건`,'임원·10% 대주주의 매수·매도·보상 신고예요. 사고판 방향은 원문에서 확인하세요','']);
  if(I['13d']||I['13g'])rows.push(['5% 이상 대주주 신고',`최근 90일 ${[I['13d']?'13D '+I['13d']+'건':'',I['13g']?'13G '+I['13g']+'건':''].filter(Boolean).join(' · ')}`,I['13d']?'13D는 경영에 관여할 수 있는 지분 신고예요':'13G는 단순 투자 목적 지분 신고예요','']);
@@ -2998,6 +3119,8 @@ const TERMS=[
  ['$1 미만 연속','나스닥은 종가가 30거래일 연속 $1 미만이면 상장요건 미달 통지를 보내요. 보통 180일 안에 10거래일 연속 $1 이상으로 회복해야 하고, 못 하면 주식병합이나 상장폐지로 이어져요. $0.10 이하가 10거래일 연속이면 바로 상장폐지 결정 대상이에요.'],
  ['Form 144','회사 임원이나 대주주가 주식을 팔 계획이라고 내는 신고예요. 실제로 판 건 Form 4로 알려요.'],
  ['13D · 13G','어떤 투자자가 회사 지분 5% 이상을 갖게 되면 내는 신고예요. 13D는 경영 참여 가능, 13G는 단순 투자예요.'],
+ ['거래 정지','뉴스 발표 대기(T1), 나스닥 정보 요청(T12), SEC 정지(H10) 같은 사유로 거래가 멈춘 것이에요. 변동성 일시정지(LULD)는 짧게 자주 걸리는 5분 정지예요.'],
+ ['Reg SHO 지정','결제 불이행(판 주식을 제때 넘기지 못한 거래)이 5거래일 연속 일정 규모를 넘은 종목 목록이에요. 13거래일 넘게 이어지면 강제 상환 의무가 생겨요.'],
  ['급등 후 급락 이력','3거래일 안에 +50% 넘게 오른 뒤 10거래일 안에 고점보다 50% 넘게 떨어진 구간이에요. 흔히 \'설거지\'라고 부르는 모양이에요. 고점 무렵 증자 서류가 있었는지도 같이 보여줘요.'],
  ['나스닥 지정','나스닥이 붙이는 상태 표시예요. 보고서 지연, 상장요건 미달 같은 문제가 있으면 표시돼요.'],
 ];
