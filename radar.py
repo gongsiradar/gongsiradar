@@ -1299,6 +1299,10 @@ def report(data):
     print(f"공시 {len(I)} · 요약 {len(read)} · 핵심 못 찾음 {len(miss)} · 강도 " +
           ", ".join(f"{k:+d}:{v}" for k, v in sorted(c.items())))
     report_acc(data)
+    d = Counter(f.get("dl", 0) for f in F)
+    print(f"증자 경보: 낮음 {d[0]} · 보통 {d[1]} · 높음 {d[2]} · 매우 높음 {d[3]} · 선반 등록 {cov('shf')} · S-1 {cov('s1')} · 424B {cov('atm')} · 현금 개월수 {cov('run')}")
+    for f in sorted(F, key=lambda f: -f.get("dz", 0))[:6]:
+        print(f"   {f.get('dz', 0):>3} {f['k']:<6} {' / '.join(f.get('dr') or [])[:200]}")
     show = sorted(read, key=lambda i: i.get("p") or 0)
     for title, rows in (("악재 쪽", show[:10]), ("호재 쪽", show[::-1][:8]), ("핵심 못 찾음", miss[:8])):
         print(f"  [{title}]")
