@@ -3444,6 +3444,18 @@ const fdi=d=>{const x=String(d||'').split('-');return x.length===3?`${x[0]}.${+x
 const yAgo=(()=>{const d=new Date();d.setFullYear(d.getFullYear()-1);return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`})();
 const recentRS=f=>(f.rsy||[]).filter(x=>x.d>=yAgo).sort((a,b)=>a.d<b.d?-1:1);
 const delistHi=f=>(f.b01>=10)||(f.b1>=30&&recentRS(f).length>0);
+function dilCalc(f){if(!f.sh||!f.tpx)return '';
+ const amt=f.cap?Math.max(1e6,Math.round(f.cap*0.2/1e6)*1e6):5e6;
+ return `<details class="dzb d1" style="border-top-width:1px"><summary style="cursor:pointer;font-weight:800;font-size:16px">증자 희석 계산기 <span class="mut" style="font-weight:400;font-size:13px">이 회사가 증자하면 주식이 얼마나 늘까?</span></summary>
+  <div class="row" style="display:flex;flex-wrap:wrap;gap:12px;margin:10px 0" data-dc="${esc(f.k)}">
+   <label class="mut" style="font-size:13px">모을 금액 ($)<br><input id="dca" type="number" min="0" step="100000" value="${amt}" style="font:16px 'Noto Sans KR',sans-serif;padding:6px 8px;width:150px;border:1px solid var(--line);background:var(--bg);color:var(--ink)"></label>
+   <label class="mut" style="font-size:13px">발행 가격 ($)<br><input id="dcp" type="number" min="0" step="0.01" value="${(f.tpx*0.8).toFixed(f.tpx<1?3:2)}" style="font:16px 'Noto Sans KR',sans-serif;padding:6px 8px;width:120px;border:1px solid var(--line);background:var(--bg);color:var(--ink)"></label>
+  </div><div id="dco" style="font-size:15px;line-height:1.7"></div>
+  <div class="mut" style="font-size:12.5px">소형주 증자는 보통 현재가보다 10~30% 싸게 팔고 워런트를 같이 붙여요. 발행 가격 기본값은 현재가의 80%예요. 단순 계산이라 수수료·워런트 행사는 빼고 셌어요.</div></details>`}
+function dcRun(){const box=document.querySelector('[data-dc]');if(!box)return;const f=BY[box.dataset.dc];const a=+$('dca').value||0,p=+$('dcp').value||0;
+ if(!a||!p){$('dco').textContent='금액과 가격을 넣어 주세요.';return}
+ const n=a/p,pct=n/f.sh*100;
+ $('dco').innerHTML=`새 주식 약 <b>${nf(n)}주</b> → 지금 주식(${nf(f.sh)}주)의 <b class="${pct>=30?'dn':''}">${pct.toFixed(pct<10?1:0)}%</b>만큼 늘어요. 기존 주주 몫은 <b>${(100/(1+pct/100)).toFixed(0)}%</b>로 줄어요.${f.cash?` 모은 돈을 더하면 현금은 약 ${usd(f.cash+a)}가 돼요.`:''}`}
 function pennyBlock(f){const I=f.ins||{},rows=[];
  const rsy=recentRS(f);
  if(f.b1){const lv=f.b1>=30?['r','30거래일 연속 $1 미만이라 나스닥 상장요건 미달 통지 기준을 넘었어요. 보통 180일씩 회복 기간이 있고, 주식병합으로 이어지는 경우가 많아요']:f.b1>=20?['','30거래일 연속이 되면 상장요건 미달 통지 기준이에요']:['',''];
@@ -3546,6 +3558,7 @@ function card(f,v){
    :spk(f)?`<div class="spk" style="margin-top:14px"><b>급등 중</b> ${spk(f)}</div>`:''}
   ${pdBlock(f)}
   ${pennyBlock(f)}
+  ${dilCalc(f)}
   <div class="cg">
    <div><b>PER</b><span class="v2">${x2(f.per,'배')||f.perx||'–'}</span><div class="mut">${f.ni!=null?'순이익 '+(f.ni<0?'-':'')+usd(Math.abs(f.ni))+' · '+ym(f.nid):'데이터 없음'}</div></div>
    <div><b>PBR</b><span class="v2">${x2(f.pbr,'배')||f.pbrx||'–'}</span><div class="mut">${f.eq!=null?'자본 '+(f.eq<0?'-':'')+usd(Math.abs(f.eq))+' · '+ym(f.eqd):'데이터 없음'}</div></div>
@@ -3582,11 +3595,12 @@ $('alv').addEventListener('click',async e=>{const b=e.target.closest('button');i
  if(b.dataset.on){await turnOn('amsg')}else if(b.dataset.o){const x=b.dataset.o;if(!opt.includes(x)&&!await turnOn('amsg'))return;opt=opt.includes(x)?opt.replace(x,''):(opt+x).split('').sort().join('');await save()}else if(b.dataset.rm){await toggleW(b.dataset.rm,'amsg')}
  alertView()});
 fltUI();
-$('card').addEventListener('input',e=>{if(e.target.id==='memo'){const k=e.target.dataset.k,v=e.target.value.slice(0,500);if(v)memos[k]=v;else delete memos[k];ls('sx_memo',JSON.stringify(memos))}});
+$('card').addEventListener('input',e=>{if(e.target.id==='dca'||e.target.id==='dcp')dcRun();if(e.target.id==='memo'){const k=e.target.dataset.k,v=e.target.value.slice(0,500);if(v)memos[k]=v;else delete memos[k];ls('sx_memo',JSON.stringify(memos))}});
 $('calf').addEventListener('click',e=>{const b=e.target.closest('[data-cf]');if(b){calF=b.dataset.cf;calView()}});
 $('hl').addEventListener('click',e=>{const b=e.target.closest('[data-mv]');if(b){mvDir=b.dataset.mv;home()}});
 $('flt').addEventListener('change',e=>{const k=e.target.dataset.k;if(k){FL[k]=e.target.value;page=0;table()}});
 $('flt').addEventListener('click',e=>{const b=e.target.closest('[data-x]');if(b){FL[b.dataset.x]=!FL[b.dataset.x];b.setAttribute('aria-pressed',FL[b.dataset.x]);page=0;table()}if(e.target.id==='csv')csv()});
+$('card').addEventListener('toggle',e=>{if(e.target.tagName==='DETAILS')dcRun()},true);
 $('card').addEventListener('click',async e=>{const m=e.target.closest('[data-my]');if(m){const k=m.dataset.my;my=my.includes(k)?my.filter(x=>x!==k):[k,...my];ls('sx_my',JSON.stringify(my));m.setAttribute('aria-pressed',my.includes(k));m.textContent=my.includes(k)?'♥ 내 종목':'♡ 내 종목';myView()}
  const c=e.target.closest('[data-cp]');if(c){const u=location.href.split('#')[0]+'#s-'+c.dataset.cp;try{await navigator.clipboard.writeText(u);say('cmsg','링크를 복사했어요.')}catch(_){say('cmsg','복사가 막혀 있어요. 주소창의 주소를 복사해 주세요: '+u)}}});
 $('myv').addEventListener('click',e=>{const b=e.target.closest('[data-rmmy]');if(b){my=my.filter(x=>x!==b.dataset.rmmy);ls('sx_my',JSON.stringify(my));myView()}});
