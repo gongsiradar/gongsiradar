@@ -3119,7 +3119,7 @@ nav.mn a[aria-current=page]{border-color:var(--red)}nav.mn a.pro-l{border:0;colo
 footer{background:var(--ink);color:var(--bg)}footer p{margin:0 0 8px;font-size:14px;max-width:80ch}
 </style></head><body>
 <header class="band"><div class="wrap hd2"><a class="logo" href="#home" style="color:inherit;text-decoration:none">스톡<b>시</b></a>
-<nav class="mn" id="nav"><a href="#home">홈</a><a href="#search">종목 검색</a><a href="#list">전체 종목</a><a href="#news">공시 요약</a><a href="#acc">매집 신호</a><a href="#cal">일정</a><a href="#score">성적표</a><a href="#my">내 종목</a><a href="#alert">알림</a><a class="pro-l" href="#pro">Pro</a></nav></div></header>
+<nav class="mn" id="nav"><a href="#home">홈</a><a href="#search">종목 검색</a><a href="#list">전체 종목</a><a href="#news">공시 요약</a><a href="#acc">매집 신호</a><a href="#cal">일정</a><a href="#score">성적표</a><a href="#my">내 종목</a><a href="#cmp">비교</a><a href="#alert">알림</a><a class="pro-l" href="#pro">Pro</a></nav></div></header>
 <main class="band"><div class="wrap">
 <section data-v="home" hidden>
  <div class="hero">
@@ -3182,6 +3182,12 @@ footer{background:var(--ink);color:var(--bg)}footer p{margin:0 0 8px;font-size:1
  <h1>내 종목</h1>
  <p class="lead">종목 카드의 <b>♡ 내 종목</b> 버튼으로 담은 종목이에요. 이 기기의 브라우저에만 저장돼요. 알림은 따로 <b>관심 종목 알림</b>(최대 5개)으로 켜요.</p>
  <div id="myv"></div>
+</section>
+<section data-v="cmp" hidden>
+ <h1>종목 비교</h1>
+ <p class="lead">티커를 2~3개 넣으면 현금, 유상증자 위험, 공매도, 상폐 위험, 내부자 거래, 최근 공시를 나란히 보여줘요.</p>
+ <div class="ctl" style="margin:0 0 12px"><input id="cq" list="tk" placeholder="예: PAVS, BLNK, STAK" style="flex:1;min-width:0;font:16px 'Noto Sans KR',sans-serif;padding:10px 12px;border:2px solid var(--ink);background:var(--bg);color:var(--ink)"><button class="chip" id="cgo">비교</button></div>
+ <div id="cmpv"></div>
 </section>
 <section data-v="terms" hidden>
  <h1>용어 사전</h1>
@@ -3548,10 +3554,21 @@ function pdBlock(f){if(!f.pdn)return '';
  return `<div class="dzb d${f.pdn>=2?3:2}"><div class="dzh"><span class="dzl">급등 후 급락 이력</span><span class="mut">최근 1년 ${f.pdn}번${f.pdo?` · 그중 ${f.pdo}번은 급등 무렵 증자 서류`:''}</span></div>
   <div class="scroll"><table class="tt" style="margin-top:8px"><tr><th>급등</th><th>고점</th><th>급락</th><th>증자 서류</th></tr>${f.pde.slice().reverse().map(e=>`<tr><td>${esc(md(e.s))}→${esc(md(e.p))} <b class="up">+${e.up}%</b></td><td>${px(e.pk)}</td><td>~${esc(md(e.t))} <b class="dn">${e.dn}%</b></td><td>${e.off?esc(md(e.off)):'<span class="mut">없음</span>'}</td></tr>`).join('')}</table></div>
   <div class="mut" style="font-size:13px">3거래일 안에 +50% 넘게 오른 뒤 10거래일 안에 고점보다 50% 넘게 떨어진 구간이에요(종가 기준, 주식병합 반영). 흔히 '설거지'라고 부르는 모양이지만, 누가 사고팔았는지나 의도는 알 수 없어요.</div></div>`}
+function cmpView(){const ks=$('cq').value.toUpperCase().split(/[\s,]+/).filter(k=>BY[k]).slice(0,3);
+ if(ks.length<2){$('cmpv').innerHTML='<p class="mut">스톡시에 있는 티커를 2개 이상 넣어 주세요.</p>';return}
+ const fs=ks.map(k=>BY[k]);const pc2=v=>v==null?'–':`${v>=0?'+':''}${v.toFixed(1)}%`;
+ const R=[['회사',f=>esc(f.ko||f.n)],['주가 · 오늘',f=>`${px(f.tpx)} <span class="${(f.tchg||0)>=0?'up':'dn'}">${pc2(f.tchg)}</span>`],['시총',f=>usd(f.cap)],
+  ['거래량',f=>f.tv?nf(f.tv)+'주'+(f.rv?` (평소 ${f.rv}배)`:''):'–'],['현금 · 소진',f=>`${usd(f.cash)}${f.run!=null&&f.run>=0?` · 약 ${Math.round(f.run)}개월치`:f.run===-1?' · 영업흑자':''}`],
+  ['유상증자 위험',f=>f.dl>=2?'<b class="dn">높음</b>':'–'],['워런트',f=>f.warp!=null?Math.round(f.warp)+'%':'–'],['공매도 잔고',f=>f.sipct!=null?f.sipct.toFixed(1)+'%':'–'],
+  ['몰림 신호',f=>f.pl?SL[f.pl]:'–'],['Reg SHO',f=>f.sho?f.sho.n+'일째':'–'],['$1 미만',f=>f.b1?f.b1+'거래일':'–'],['최근 1년 병합',f=>recentRS(f).length?recentRS(f).length+'번':'–'],
+  ['급등 후 급락',f=>f.pdn?f.pdn+'번':'–'],['내부자 (30일)',f=>f.itr?[f.itr.b?`<span class="up">매수 ${usd(f.itr.bv)}</span>`:'',f.itr.s?`<span class="dn">매도 ${usd(f.itr.sv)}</span>`:''].filter(Boolean).join(' '):'–'],
+  ['최근 공시',f=>{const i=D.items.find(x=>x.k===f.k);return i?`${pb(i.p,false)} <small>${esc((i.sm||i.e||i.t||'').slice(0,60))}</small>`:'–'}],
+  ['다가오는 일정',f=>{const e=calOf(f.k).find(e=>e.d>=today&&e.t!=='due');return e?`${esc(md(e.d))} ${calTxt(e)}`:'–'}]];
+ $('cmpv').innerHTML=`<div class="scroll"><table class="sct"><thead><tr><th></th>${fs.map(f=>`<th><a href="#s-${esc(f.k)}" style="color:inherit">${esc(f.k)}</a></th>`).join('')}</tr></thead><tbody>${R.map(([l,fn])=>`<tr><td><b>${l}</b></td>${fs.map(f=>`<td style="white-space:normal">${fn(f)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`}
 function myView(){
  if(!my.length){$('myv').innerHTML='<p class="mut">아직 담은 종목이 없어요. 종목 검색에서 종목을 찾고 <b>♡ 내 종목</b>을 눌러 보세요.</p>';return}
  const cs=['k','tpx','tchg','tv','cap','dz','sg'];
- $('myv').innerHTML=`<div class="scroll"><table><thead><tr>${cs.map(k=>`<th style="cursor:default">${HD[k]}</th>`).join('')}<th style="cursor:default"></th></tr></thead><tbody>${my.map(k=>{const f=BY[k];return `<tr>${cs.map(c=>C[c](f)).join('').replace(`<span class="tk">${esc(k)}</span>`,`<a href="#s-${esc(k)}" style="color:inherit"><span class="tk">${esc(k)}</span></a>`)}<td><button class="chip" data-rmmy="${esc(k)}">빼기</button></td></tr>`}).join('')}</tbody></table></div>`}
+ $('myv').innerHTML=`<div class="scroll"><table><thead><tr>${cs.map(k=>`<th style="cursor:default">${HD[k]}</th>`).join('')}<th style="cursor:default"></th></tr></thead><tbody>${my.map(k=>{const f=BY[k];return `<tr>${cs.map(c=>C[c](f)).join('').replace(`<span class="tk">${esc(k)}</span>`,`<a href="#s-${esc(k)}" style="color:inherit"><span class="tk">${esc(k)}</span></a>`)}<td><button class="chip" data-rmmy="${esc(k)}">빼기</button></td></tr>`}).join('')}</tbody></table></div>${my.length>=2?`<p><a class="chip" href="#cmp" onclick="document.getElementById('cq').value='${my.slice(0,3).join(', ')}';setTimeout(cmpView,0)" style="text-decoration:none;display:inline-block">앞의 ${Math.min(3,my.length)}개 비교하기</a></p>`:''}`}
 function csv(){const cs=[['티커',f=>f.k],['한국어 이름',f=>f.ko||''],['회사',f=>f.n],['주가',f=>f.tpx],['오늘 변동(%)',f=>f.tchg!=null?f.tchg.toFixed(2):''],['거래량',f=>f.tv!=null?Math.round(f.tv):''],['거래대금($)',f=>f.tvl!=null?Math.round(f.tvl):''],['시총($)',f=>f.cap!=null?Math.round(f.cap):''],['PER',f=>f.per!=null?f.per.toFixed(2):''],['PBR',f=>f.pbr!=null?f.pbr.toFixed(2):''],['PSR',f=>f.psr!=null?f.psr.toFixed(2):''],['ROE(%)',f=>f.roe!=null?f.roe.toFixed(1):''],['현금($)',f=>f.cash!=null?Math.round(f.cash):''],['워런트(%)',f=>f.warp!=null?Math.round(f.warp):''],['공매도 잔고(%)',f=>f.sipct!=null?f.sipct.toFixed(1):''],['유상증자 위험',f=>f.dl>=2?'높음':''],['업종',f=>f.ind||'']];
  const q2=v=>{v=v==null?'':String(v);return /[",\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v};
  const t=[cs.map(c=>c[0]).join(','),...rows().map(f=>cs.map(c=>q2(c[1](f))).join(','))].join('\n');
@@ -3645,7 +3662,7 @@ $('ss').addEventListener('submit',e=>{e.preventDefault();go($('sq').value)});
 $('howto').appendChild($('how'));
 function route(){
  const h=location.hash.replace('#','')||'home';let v=h.startsWith('s-')?'search':h;
- if(!['home','search','list','news','acc','cal','score','my','terms','alert','pro'].includes(v))v='home';
+ if(!['home','search','list','news','acc','cal','score','my','cmp','terms','alert','pro'].includes(v))v='home';
  document.querySelectorAll('[data-v]').forEach(s=>s.hidden=s.dataset.v!==v);
  document.querySelectorAll('#nav a').forEach(a=>a.getAttribute('href')==='#'+v?a.setAttribute('aria-current','page'):a.removeAttribute('aria-current'));
  const cur=document.querySelector('#nav a[aria-current=page]');if(cur&&$('nav').scrollWidth>$('nav').clientWidth){try{cur.scrollIntoView({block:'nearest',inline:'center'})}catch(e){}}
@@ -3661,6 +3678,7 @@ $('alv').addEventListener('click',async e=>{const b=e.target.closest('button');i
  alertView()});
 F.forEach(f=>{f.dlst=(delistHi(f)?10000:0)+(f.b1||0)+(f.pdn||0)*5||null});
 fltUI();
+$('cgo').addEventListener('click',cmpView);$('cq').addEventListener('keydown',e=>{if(e.key==='Enter')cmpView()});
 $('card').addEventListener('input',e=>{if(e.target.id==='dca'||e.target.id==='dcp')dcRun();if(e.target.id==='memo'){const k=e.target.dataset.k,v=e.target.value.slice(0,500);if(v)memos[k]=v;else delete memos[k];ls('sx_memo',JSON.stringify(memos))}});
 $('calf').addEventListener('click',e=>{const b=e.target.closest('[data-cf]');if(b){calF=b.dataset.cf;calView()}});
 $('hl').addEventListener('click',e=>{const b=e.target.closest('[data-mv]');if(b){mvDir=b.dataset.mv;home()}});
