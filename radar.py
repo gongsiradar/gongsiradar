@@ -215,12 +215,22 @@ def quarters(n=7):
 
 
 # ───────── 기업 목록 (시총 필터) ─────────
+# 보통주가 아닌 증권 (워런트·권리·유닛·우선주·채권·ETF)은 빼요. 워런트 가격을 회사 주가로 잘못 보여주지 않게요.
+NOT_COMMON = re.compile(r"\b(warrants?|rights?|units?|preferred|notes?|debentures?|depositary units?|subordinated|"
+                        r"contingent value|trust units?|perpetual|series [a-z] cumulative)\b", re.I)
+
+
 def nasdaq_listed():
+    """나스닥 공식 상장 목록 중 보통주(ADS 포함)만: {티커: 재무 상태 코드}"""
     out = {}
     for line in fetch(NASDAQ_LIST, sec=False).splitlines()[1:]:
         p = line.split("|")
-        if len(p) >= 5 and not line.startswith("File Creation") and p[3] != "Y":
-            out[p[0].strip()] = p[4].strip()
+        if len(p) < 7 or line.startswith("File Creation") or p[3] == "Y" or p[6].strip() == "Y":
+            continue  # 시험 종목·ETF 제외
+        name = p[1]
+        if NOT_COMMON.search(name) and not re.search(r"common|ordinary|class [a-z] shares", name, re.I):
+            continue
+        out[p[0].strip()] = p[4].strip()
     return out
 
 
