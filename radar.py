@@ -3523,7 +3523,15 @@ const today=(()=>{const d=new Date();return `${d.getFullYear()}-${String(d.getMo
 const calTxt=e=>e.t==='ctg'?`${esc(e.x)}${e.ti?`<small class="mut" style="display:block;font-weight:400">${esc(e.ti)}</small>`:''}`:e.t==='rs'?`주식병합 시행 (${esc(e.x)})`:e.t==='pdufa'?'FDA 심사 결과 예정일':e.t==='earn'?`실적 발표${e.x?' · '+esc(e.x):''}`:e.t==='due'?esc(e.x)+' (추정)':esc(e.x||CALT[e.t]);
 const calOf=k=>(D.cal||[]).filter(e=>e.k===k);
 let calF='main';const CALG={main:['주요 일정',e=>!['due','ph','phs'].includes(e.t)],earn:['실적 발표',e=>e.t==='earn'],mtg:['주주총회',e=>e.t==='mtg'],bio:['FDA·임상',e=>['pdufa','cat','catq','ctg'].includes(e.t)],rs:['주식병합',e=>e.t==='rs'],due:['보고서 마감',e=>e.t==='due']};
-function calView(){$('calf').innerHTML=Object.entries(CALG).map(([k,[l]])=>`<button class="chip" data-cf="${k}" aria-pressed="${calF===k}">${l}</button>`).join('');
+function icsDl(evs,name){const pad=n=>String(n).padStart(2,'0');const now=new Date();const st=`${now.getUTCFullYear()}${pad(now.getUTCMonth()+1)}${pad(now.getUTCDate())}T000000Z`;
+ const esc2=t=>String(t).replace(/[\\,;]/g,m=>'\\'+m).replace(/\n/g,' ');
+ const lines=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//stocksi//KO','CALSCALE:GREGORIAN'];
+ evs.forEach((e,i)=>{const d=e.d.replace(/-/g,'');const [yy,mm,dd]=e.d.split('-').map(Number);const n=new Date(Date.UTC(yy,mm-1,dd+1));const d2=`${n.getUTCFullYear()}${pad(n.getUTCMonth()+1)}${pad(n.getUTCDate())}`;
+  const f=BY[e.k];const t=calTxt(e).replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim();
+  lines.push('BEGIN:VEVENT',`UID:${e.k}-${e.t}-${d}-${i}@stocksi`,`DTSTAMP:${st}`,`DTSTART;VALUE=DATE:${d}`,`DTEND;VALUE=DATE:${d2}`,`SUMMARY:${esc2(e.k+' '+t)}`,`DESCRIPTION:${esc2((f?(f.ko||f.n):'')+' · 스톡시 일정 (자동 추출이라 원문 확인)')}`,'END:VEVENT')});
+ lines.push('END:VCALENDAR');
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([lines.join('\r\n')],{type:'text/calendar'}));a.download=name;document.body.appendChild(a);a.click();a.remove()}
+function calView(){$('calf').innerHTML=Object.entries(CALG).map(([k,[l]])=>`<button class="chip" data-cf="${k}" aria-pressed="${calF===k}">${l}</button>`).join('')+'<button class="chip" id="icsAll">캘린더 파일로 받기 (.ics)</button>';
  const C2=(D.cal||[]).filter(CALG[calF][1]);
  const up=C2.filter(e=>e.d>=today),past=C2.filter(e=>e.d<today).reverse();
  const row=e=>{const f=BY[e.k];const days=Math.round((new Date(e.d)-new Date(today))/864e5);return `<tr><td><b>${e.t==='catq'?esc(e.x.split(' 결과')[0]):e.t==='ctg'?esc(e.d.slice(0,7).replace('-','.')):esc(md(e.d))}</b>${e.d>=today&&e.t!=='catq'?`<small class="mut" style="display:block">${days===0?'오늘':days+'일 뒤'}</small>`:''}</td><td><a href="#s-${esc(e.k)}" style="color:inherit"><b class="f">${esc(e.k)}</b></a> <span class="mut">${esc(f?(f.ko||f.n):'')}</span></td><td><span class="flag ${e.t==='rs'||e.t==='pdufa'||(e.t==='due'&&e.d<today)?'r':e.t==='phs'?'g':''}">${calTxt(e)}</span></td><td><small class="mut">${e.src?esc(e.src):e.nct?`<a href="https://clinicaltrials.gov/study/${esc(e.nct)}" target="_blank" rel="noopener" style="color:inherit">ClinicalTrials.gov ${esc(e.nct)}</a>`:e.fd?'공시 '+esc(md(e.fd)):e.t==='earn'?'nasdaq.com 실적 캘린더':e.t==='due'?(e.d<today?'<b class="dn">마감 지남 · 미제출?</b>':'지난 보고서 기간으로 계산'):''}</small></td></tr>`};
@@ -3657,7 +3665,7 @@ function card(f,v){
   <div style="text-align:right"><div class="big ${f.tchg>=0?'up':'dn'}">${f.tchg!=null?(f.tchg>=0?'+':'')+f.tchg.toFixed(1)+'%':'–'}</div><div class="mut">${px(f.tpx)} · ${esc(f.tlab||'주가 데이터 없음')}${f.drng!=null&&!D.open?` · 일중 변동폭 ${f.drng.toFixed(0)}%`:''}</div></div></div>
   ${flags(f)}
   <div class="mut" style="margin-top:6px">실시간이 아니라 ${esc(D.updated)} (한국 시간) 갱신 기준이에요.</div>
-  <div class="acts"><button class="chip my" data-my="${esc(f.k)}" aria-pressed="${my.includes(f.k)}">${my.includes(f.k)?'♥ 내 종목':'♡ 내 종목'}</button>${P?`<button class="chip wb" data-w="${esc(f.k)}" aria-pressed="${watch.includes(f.k)}">${watch.includes(f.k)?'★ 알림 받는 중':'☆ 관심 종목 알림'}</button>`:''}<button class="chip" data-cp="${esc(f.k)}">링크 복사</button></div><div class="amsg" id="cmsg"></div>
+  <div class="acts"><button class="chip my" data-my="${esc(f.k)}" aria-pressed="${my.includes(f.k)}">${my.includes(f.k)?'♥ 내 종목':'♡ 내 종목'}</button>${P?`<button class="chip wb" data-w="${esc(f.k)}" aria-pressed="${watch.includes(f.k)}">${watch.includes(f.k)?'★ 알림 받는 중':'☆ 관심 종목 알림'}</button>`:''}<button class="chip" data-cp="${esc(f.k)}">링크 복사</button>${calOf(f.k).some(e=>e.d>=today&&e.t!=='catq')?`<button class="chip" data-ics="${esc(f.k)}">일정을 캘린더에</button>`:''}</div><div class="amsg" id="cmsg"></div>
   ${spark(f)}
   <div style="margin-top:12px"><label for="memo" class="mut" style="font-size:13px;font-weight:700">내 메모 <span style="font-weight:400">(이 기기에만 저장돼요)</span></label>
   <textarea id="memo" data-k="${esc(f.k)}" rows="2" placeholder="예: 12/15 병합 후 다시 보기, 2달러 위에서는 조심" style="width:100%;margin-top:4px;font:15px 'Noto Sans KR',system-ui,sans-serif;padding:8px 10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);resize:vertical">${esc(memoOf(f.k))}</textarea></div>
@@ -3709,12 +3717,14 @@ F.forEach(f=>{f.dlst=(delistHi(f)?10000:0)+(f.b1||0)+(f.pdn||0)*5||null});
 fltUI();
 $('cgo').addEventListener('click',cmpView);$('cq').addEventListener('keydown',e=>{if(e.key==='Enter')cmpView()});
 $('card').addEventListener('input',e=>{if(e.target.id==='dca'||e.target.id==='dcp')dcRun();if(e.target.id==='memo'){const k=e.target.dataset.k,v=e.target.value.slice(0,500);if(v)memos[k]=v;else delete memos[k];ls('sx_memo',JSON.stringify(memos))}});
-$('calf').addEventListener('click',e=>{const b=e.target.closest('[data-cf]');if(b){calF=b.dataset.cf;calView()}});
+$('calf').addEventListener('click',e=>{const b=e.target.closest('[data-cf]');if(b){calF=b.dataset.cf;calView()}
+ if(e.target.id==='icsAll'){const ev=(D.cal||[]).filter(CALG[calF][1]).filter(x=>x.d>=today&&x.t!=='catq').slice(0,300);if(ev.length)icsDl(ev,'stocksi_일정.ics')}});
 $('hl').addEventListener('click',e=>{const b=e.target.closest('[data-mv]');if(b){mvDir=b.dataset.mv;home()}});
 $('flt').addEventListener('change',e=>{const k=e.target.dataset.k;if(k){FL[k]=e.target.value;page=0;table()}});
 $('flt').addEventListener('click',e=>{const b=e.target.closest('[data-x]');if(b){FL[b.dataset.x]=!FL[b.dataset.x];b.setAttribute('aria-pressed',FL[b.dataset.x]);page=0;table()}if(e.target.id==='csv')csv()});
 $('card').addEventListener('toggle',e=>{if(e.target.tagName==='DETAILS')dcRun()},true);
 $('card').addEventListener('click',async e=>{const m=e.target.closest('[data-my]');if(m){const k=m.dataset.my;my=my.includes(k)?my.filter(x=>x!==k):[k,...my];ls('sx_my',JSON.stringify(my));m.setAttribute('aria-pressed',my.includes(k));m.textContent=my.includes(k)?'♥ 내 종목':'♡ 내 종목';myView()}
+ const ic=e.target.closest('[data-ics]');if(ic){icsDl(calOf(ic.dataset.ics).filter(x=>x.d>=today&&x.t!=='catq'),`stocksi_${ic.dataset.ics}.ics`)}
  const c=e.target.closest('[data-cp]');if(c){const u=location.href.split('#')[0]+'#s-'+c.dataset.cp;try{await navigator.clipboard.writeText(u);say('cmsg','링크를 복사했어요.')}catch(_){say('cmsg','복사가 막혀 있어요. 주소창의 주소를 복사해 주세요: '+u)}}});
 $('myv').addEventListener('click',e=>{const b=e.target.closest('[data-rmmy]');if(b){my=my.filter(x=>x!==b.dataset.rmmy);ls('sx_my',JSON.stringify(my));myView()}});
 addEventListener('keydown',e=>{if(e.key==='/'&&!/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)){e.preventDefault();location.hash='search';setTimeout(()=>$('sq').focus(),50)}});
