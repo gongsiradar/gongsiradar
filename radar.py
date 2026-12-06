@@ -798,9 +798,9 @@ def _meta_one(cik):
 
 
 SHELF_FORMS = {"S-3", "S-3ASR", "F-3", "F-3ASR"}          # 선반 등록: 3년 동안 필요할 때마다 증자 가능
-ATM_FORMS = {"424B5", "424B3", "424B7"}                     # 선반 등록 아래에서 실제로 파는 설명서 (ATM·공모)
+ATM_FORMS = {"424B5"}                                       # 선반 등록 아래에서 실제로 파는 설명서 (ATM·공모). 424B3은 주주 매도용이 많아 뺐어요
 REG_FORMS = {"S-1", "F-1", "S-1/A", "F-1/A"}                # 새 증자 등록 신청
-OFFER_FORMS = ATM_FORMS | REG_FORMS | {"424B1", "424B4", "424B2"}
+OFFER_FORMS = ATM_FORMS | {"S-1", "F-1", "424B1", "424B4"}  # 회사가 직접 파는 서류만 (정정 서류는 안 세요)
 
 
 def offer_history(forms, dates):
@@ -816,7 +816,7 @@ def offer_history(forms, dates):
         a = ago(d)
         if fm in SHELF_FORMS and a <= 3 * 365 and "shf" not in out:
             out["shf"] = d
-        if fm in ATM_FORMS and a <= 365 and "atm" not in out:
+        if fm in ATM_FORMS and a <= 180 and "atm" not in out:
             out["atm"] = d
         if fm in REG_FORMS and a <= 180 and "s1" not in out:
             out["s1"] = d
@@ -841,11 +841,11 @@ def dilution(f):
         elif run < 12:
             add(15, f"현금이 지금 쓰는 속도로 약 {run:.0f}개월치")
     if f.get("shf"):
-        add(20, f"선반 등록(언제든 증자할 수 있는 한도)이 살아 있어요 ({f['shf'][:7].replace('-', '.')} 등록)")
+        add(10, f"선반 등록(언제든 증자할 수 있는 한도)이 살아 있어요 ({f['shf'][:7].replace('-', '.')} 등록)")
     if f.get("s1"):
         add(15, f"최근 6개월 안에 새 증자 등록(S-1/F-1)을 냈어요 ({f['s1'][:7].replace('-', '.')})")
     if f.get("atm"):
-        add(10, f"최근 1년 안에 실제로 주식을 판 설명서(424B)가 있어요 ({f['atm'][:7].replace('-', '.')})")
+        add(10, f"최근 6개월 안에 실제로 주식을 판 설명서(424B5)가 있어요 ({f['atm'][:7].replace('-', '.')})")
     if f.get("o12", 0) >= 3:
         add(10, f"최근 1년 증자 관련 서류 {f['o12']}건 (자주 증자한 회사)")
     t, c = f.get("tchg"), f.get("chg")
@@ -859,7 +859,7 @@ def dilution(f):
     if f.get("dil"):
         add(10, f"최근 {DAYS}일 안에 증자 관련 공시가 있어요")
     pts = min(pts, 100)
-    return pts, (3 if pts >= 70 else 2 if pts >= 50 else 1 if pts >= 30 else 0), why
+    return pts, (3 if pts >= 75 else 2 if pts >= 55 else 1 if pts >= 35 else 0), why
 
 
 def filing_meta(firms, rows):
@@ -1301,6 +1301,8 @@ def report(data):
     report_acc(data)
     d = Counter(f.get("dl", 0) for f in F)
     print(f"증자 경보: 낮음 {d[0]} · 보통 {d[1]} · 높음 {d[2]} · 매우 높음 {d[3]} · 선반 등록 {cov('shf')} · S-1 {cov('s1')} · 424B {cov('atm')} · 현금 개월수 {cov('run')}")
+    h = Counter(min(f.get("dz", 0) // 10 * 10, 90) for f in F)
+    print("   점수 분포: " + " · ".join(f"{k}~:{h[k]}" for k in range(0, 100, 10)))
     for f in sorted(F, key=lambda f: -f.get("dz", 0))[:6]:
         print(f"   {f.get('dz', 0):>3} {f['k']:<6} {' / '.join(f.get('dr') or [])[:200]}")
     show = sorted(read, key=lambda i: i.get("p") or 0)
@@ -1768,7 +1770,7 @@ footer{background:var(--ink);color:var(--bg)}footer p{margin:0 0 8px;font-size:1
 </div></div></section>
 <div class="sec" style="margin-top:32px" id="how"><h2>숫자 읽는 법</h2>
 <p class="mut" style="margin:0 0 6px"><b>매집 신호 (베타)</b>는 미국 장중 30분마다, 오늘 많이 움직인 상위 200개 종목의 지난 30분 체결(nasdaq.com, 나스닥 거래소 체결만)을 확인해요. 1만 주 이상이면서 천 주 단위로 딱 떨어지는 큰 체결이 3번 이상이고 3분의 2 이상이 직전 체결가보다 같거나 높은 가격이면 "매집 신호", 6번 이상이거나 같은 크기가 3번 이상 반복되면 "강한 매집 신호"예요. 종목 카드에서 오늘의 30분 칸별 기록을 볼 수 있어요. 누가 샀는지는 알 수 없고, 다른 거래소·장외 체결은 빠져 있으며, GitHub 자동 실행이 몇 분~수십 분 늦게 돌 수 있어요.</p>
-<p class="mut" style="margin:0 0 6px"><b>증자 경보</b>는 소형주에서 가장 흔한 주가 하락 원인인 증자(새 주식 발행) 쪽 근거를 모은 점수예요. 현금이 몇 개월치 남았는지(최근 영업현금흐름 기준), 선반 등록(S-3·F-3, 3년 안)이나 새 증자 등록(S-1·F-1, 6개월 안)이 있는지, 최근 1년에 실제로 주식을 판 설명서(424B)가 있는지와 몇 건인지, 주가가 급등했는지(오늘 +30% 이상 또는 최근 20거래일 +50% 이상), 워런트가 많고 주가가 행사가보다 높은지, 최근 공시에 증자가 있는지를 더해 100점 만점으로 매겨요. 70점 이상 매우 높음, 50점 이상 높음, 30점 이상 보통이에요. 관심 종목이 장중 +30% 넘게 오르는데 증자 경보가 높음 이상이면 알림을 보내요. 증자 예고가 아니라 공개 자료에 있는 근거를 모은 것이에요.</p>
+<p class="mut" style="margin:0 0 6px"><b>증자 경보</b>는 소형주에서 가장 흔한 주가 하락 원인인 증자(새 주식 발행) 쪽 근거를 모은 점수예요. 현금이 몇 개월치 남았는지(최근 영업현금흐름 기준), 선반 등록(S-3·F-3, 3년 안)이나 새 증자 등록(S-1·F-1, 6개월 안)이 있는지, 최근 6개월에 실제로 주식을 판 설명서(424B5)가 있는지, 최근 1년에 회사가 직접 주식을 판 서류가 몇 건인지, 주가가 급등했는지(오늘 +30% 이상 또는 최근 20거래일 +50% 이상), 워런트가 많고 주가가 행사가보다 높은지, 최근 공시에 증자가 있는지를 더해 100점 만점으로 매겨요. 75점 이상 매우 높음, 55점 이상 높음, 35점 이상 보통이에요. 관심 종목이 장중 +30% 넘게 오르는데 증자 경보가 높음 이상이면 알림을 보내요. 증자 예고가 아니라 공개 자료에 있는 근거를 모은 것이에요.</p>
 <p class="mut" style="margin:0 0 6px"><b>공시 신호</b>는 8-K·6-K 본문과 보도자료에서 "주식병합", "증자", "상장요건 미달·회복", "FDA 승인", "수주" 같은 표현을 찾아 만든 자동 요약이에요. <b>호재·악재</b>는 내용의 종류에 규모를 더해 정해요. 무료 화면은 호재·악재·중립으로, Pro는 7단계 강도와 근거로 보여줘요. 조달 금액이 시총의 몇 %인지, 주식 수가 얼마나 늘 수 있는지, 계약·자사주 매입 금액이 시총의 몇 %인지를 따지고, 공시마다 강도 근거를 적어 둬요. 호재·악재는 그런 내용이 보통 기존 주주에게 어떤 의미인지를 뜻하고, 주가 방향 예측이 아니에요. 보도자료 끝의 면책 문구는 읽지 않지만, 문장을 잘못 읽을 수 있으니 원문을 꼭 확인하세요.</p>
 <p class="mut" style="margin:0 0 6px"><b>오늘 변동</b>은 미국 장중에 갱신되면 그 시각 가격의 등락률이고, 장 마감 뒤나 주말에는 마지막 거래일 본장 종가 기준 등락률이에요. 일중 변동폭은 그날 최고가와 최저가 차이를 전날 종가로 나눈 값이에요. 장중 가격은 몇 분 늦을 수 있어요.</p>
 <p class="mut" style="margin:0 0 6px"><b>PER·PBR·PSR·ROE</b>는 SEC 재무 데이터(XBRL)의 최근 연간 순이익·매출과 최근 분기말 자본을 오늘 시가총액과 나눠 계산해요. PER = 시총 ÷ 순이익(적자면 "적자"), PBR = 시총 ÷ 자본(자본이 마이너스면 "자본잠식"), PSR = 시총 ÷ 매출, ROE = 순이익 ÷ 자본이에요. 해외 기업은 대략 환율로 달러 환산했고, 회사가 데이터로 신고하지 않았으면 비어 있어요. 회사 마크는 SEC에 등록된 홈페이지의 아이콘이고, 없으면 티커 글자로 대신해요.</p>
