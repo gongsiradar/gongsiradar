@@ -2313,6 +2313,12 @@ def main():
         except Exception as e:
             print("    ※ Reg SHO 오류:", e)
         halts = trade_halts(tick) or []
+        for u in ("https://api.nasdaq.com/api/marketmovers?assetclass=stocks&exchangestatus=premarket&limit=5",
+                  "https://api.nasdaq.com/api/quote/AAPL/extended-trading?markettype=pre&assetclass=stocks&time=0"):
+            try:  # 프리마켓 데이터가 있는지 알아보는 진단 (나중에 지울 거예요)
+                print("    진단:", u.split("/api/")[1][:40], fetch(u, sec=False, timeout=15)[:300].replace("\n", " "))
+            except Exception as e:
+                print("    진단 실패:", u.split("/api/")[1][:40], e)
     except Exception as e:
         print("오류가 났어요:", e)
         sys.exit(1)
