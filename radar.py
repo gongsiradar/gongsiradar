@@ -1803,6 +1803,9 @@ def track(data, mode):
         if r and old <= r["d"] <= soon:
             extra.append({"k": f["k"], "t": "due", "d": r["d"], "x": f"{r['f']} 마감 (기간 {r['p'][2:7].replace('-', '.')})"})
     data["cal"] = sorted(list(h["cal"].values()) + extra, key=lambda e: e["d"])
+    from collections import Counter
+    up = Counter(e["t"] for e in data["cal"] if e["d"] >= today)
+    print("    다가오는 일정: " + ", ".join(f"{k} {v}" for k, v in sorted(up.items())))
     try:
         os.makedirs(os.path.dirname(hist_path()), exist_ok=True)
         with open(hist_path(), "w", encoding="utf-8") as fh:
