@@ -76,7 +76,8 @@ ACC_TOP = 200        # 매집 신호를 확인할 종목 수 (오늘 많이 움�
 ACC_MIN = 10_000     # 이 주수 이상이면서
 ACC_ROUND = 1_000    # 이 단위로 딱 떨어지는 체결을 '큰 정수 체결'로 봐요
 PROFILE = "https://api.nasdaq.com/api/company/{}/company-profile"
-DOC_FORMS = {"8-K", "8-K/A", "6-K", "6-K/A", "424B5", "424B4"}
+PROXY_FORMS = {"DEF 14A", "PRE 14A", "DEFM14A", "PREM14A", "DEF 14C", "PRE 14C"}
+DOC_FORMS = {"8-K", "8-K/A", "6-K", "6-K/A", "424B5", "424B4"} | PROXY_FORMS
 KST = timezone(timedelta(hours=9))
 
 FIN_STATUS = {"D": "상장요건 미달", "E": "보고서 지연", "Q": "파산", "G": "요건 미달·파산",
@@ -243,6 +244,31 @@ def nasdaq_listed():
         if NOT_COMMON.search(name) and not re.search(r"common|ordinary|class [a-z] shares", name, re.I):
             continue
         out[p[0].strip()] = p[4].strip()
+    return out
+
+
+EARN = "https://api.nasdaq.com/api/calendar/earnings?date={}"
+
+
+def earnings(firms, days=14):
+    """nasdaq.com 실적 발표 캘린더에서 앞으로 days일 동안 스톡시 종목의 실적 발표 예정일을 받아요."""
+    by = {f["k"]: f for f in firms.values()}
+    out, today = [], datetime.now(KST).date()
+    for k in range(days):
+        d = today + timedelta(days=k)
+        if d.weekday() >= 5:
+            continue
+        try:
+            rows = ((json.loads(fetch(EARN.format(d), sec=False, timeout=20)).get("data") or {}).get("rows")) or []
+        except Exception:
+            continue
+        for r in rows:
+            sym = str(r.get("symbol", "")).upper()
+            if sym in by:
+                tm = str(r.get("time", ""))
+                out.append({"k": sym, "t": "earn", "d": str(d),
+                            "x": "장 시작 전" if "pre" in tm else "장 마감 후" if "after" in tm else ""})
+    print(f"    실적 발표 예정 {len(out)}건 (앞으로 {days}일)")
     return out
 
 
@@ -853,6 +879,7 @@ def _meta_one(cik):
             info["ind"] = d["sicDescription"]
         rec = d.get("filings", {}).get("recent", {})
         info.update(offer_history(rec.get("form") or [], rec.get("filingDate") or []))
+        info.update(next_report(rec.get("form") or [], rec.get("reportDate") or [], d.get("fiscalYearEnd") or ""))
         accs = rec.get("accessionNumber", [])
         its = rec.get("items") or [""] * len(accs)
         docs = rec.get("primaryDocument") or [""] * len(accs)
@@ -891,6 +918,38 @@ def offer_history(forms, dates):
     if n12:
         out["o12"] = n12
     return out
+
+
+def _month_end(y, m):
+    nxt = datetime(y + (m == 12), m % 12 + 1, 1)
+    return (nxt - timedelta(days=1)).date()
+
+
+def next_report(forms, rdates, fye):
+    """마지막 정기보고서의 기간 끝 날짜로 다음 보고서와 마감일을 추정해요 (소형 회사 기준:
+    분기보고서 45일, 연간보고서 90일, 해외기업 20-F 4개월)."""
+    last = {}
+    for fm, rd in zip(forms, rdates):
+        base = fm.replace("/A", "")
+        if base in ("10-Q", "10-K", "20-F") and rd and rd > last.get(base, ""):
+            last[base] = rd
+    try:
+        if "20-F" in last and not ("10-Q" in last or "10-K" in last):
+            p = datetime.strptime(last["20-F"], "%Y-%m-%d")
+            end = _month_end(p.year + 1, p.month)
+            due = _month_end(*((end.year + (end.month + 4 > 12), (end.month + 4 - 1) % 12 + 1)))
+            return {"nxr": {"f": "20-F", "p": str(end), "d": str(due)}}
+        lp = max((v for k, v in last.items() if k in ("10-Q", "10-K")), default="")
+        if not lp:
+            return {}
+        p = datetime.strptime(lp, "%Y-%m-%d")
+        m = p.month + 3
+        end = _month_end(p.year + (m > 12), (m - 1) % 12 + 1)
+        annual = fye and len(fye) == 4 and end.month == int(fye[:2])
+        due = end + timedelta(days=90 if annual else 45)
+        return {"nxr": {"f": "10-K" if annual else "10-Q", "p": str(end), "d": str(due)}}
+    except Exception:
+        return {}
 
 
 def dilution(f):
@@ -1114,6 +1173,8 @@ def _amount(t, pattern):
 def analyze(form, level, text, items=""):
     """공시 요약: (점수, 신호 pos/neg/mix/neu, 한국어 요약 문장, 이름표들, 새 워런트 수)"""
     t = text.lower()
+    if form in PROXY_FORMS:
+        return proxy(t)
     cut = re.search(r"forward[- ]looking statements|safe harbor|cautionary (note|statement)", t)
     if cut and cut.start() > 150:
         t = t[:cut.start()]
@@ -1258,6 +1319,42 @@ def analyze(form, level, text, items=""):
              "contract": contract_v if "수주·계약 획득" in labels else None,
              "buyback": buyback_v if "자사주 매입" in labels else None, "split": split, "ev": evs}
     return score, sent, " ".join(out), labels, nw, extra
+
+
+PROPOSALS = [
+    (r"reverse (stock |share )?split|share consolidation", "주식병합", -1),
+    (r"increase (in )?(the )?(number of )?authorized (shares|ordinary shares|common stock)", "발행 가능 주식 수 확대", -1),
+    (r"nasdaq (listing )?rule 5635|issuance of (shares|common stock) (upon|in excess|in connection)", "대량 신주 발행 승인", -1),
+    (r"(equity|stock|omnibus) incentive plan", "주식 보상 계획", 0),
+    (r"merger|business combination", "합병", 0),
+    (r"election of (directors|the director)", "이사 선임", 0),
+]
+
+
+def proxy(t):
+    """주총 위임장: 주총 날짜와 주요 안건만 뽑아요. 위임장은 위험 문구가 많아서 단어 점수는 매기지 않아요."""
+    mon = "(" + "|".join(MONTHS) + r") (\d{1,2}), (\d{4})"
+    m = re.search(r"(annual|special|extraordinary) (general )?meeting of (the )?(stockholders|shareholders|members)"
+                  r"[^.]{0,200}?(?:held|convene|take place)[^.]{0,80}?" + mon, t[:40000])
+    kind = {"annual": "정기", "special": "임시", "extraordinary": "임시"}.get(m.group(1), "") if m else ""
+    head = t[:30000]
+    props = [(lab, s) for rx, lab, s in PROPOSALS if re.search(rx, head)]
+    labels = [lab + " 안건" for lab, s in props if s < 0]
+    score = sum(s for _, s in props)
+    evs, out = [], []
+    if m:
+        d = f"{m.group(7)}-{MONTHS[m.group(5)]:02d}-{int(m.group(6)):02d}"
+        evs.append({"t": "mtg", "d": d, "x": f"{kind} 주총" + (f" · {', '.join(l for l, _ in props[:3])}" if props else "")})
+        out.append(f"{MONTHS[m.group(5)]}월 {int(m.group(6))}일 {kind} 주주총회" +
+                   (f"에서 {', '.join(l for l, _ in props[:4])} 안건을 표결해요." if props else "를 열어요."))
+    elif props:
+        out.append(f"주주총회 안건: {', '.join(l for l, _ in props[:4])}.")
+    if any(l == "주식병합" for l, _ in props):
+        out.append("주식병합 안건은 통과되면 주식병합으로 이어질 수 있어요.")
+    if any(l == "발행 가능 주식 수 확대" for l, _ in props):
+        out.append("발행 가능 주식 수를 늘리면 나중에 증자할 여유가 커져요.")
+    sent = "neg" if score <= -2 else "neu"
+    return score, sent, " ".join(out[:3]), labels, 0, {"ev": evs, "split": None}
 
 
 def magnitude(firm, extra, nw):
@@ -1472,10 +1569,16 @@ def main():
         meta = filing_meta(firms, filings)
         profiles(firms)
         texts = read_filings(filings, meta)
+        try:
+            earn = earnings(firms)
+        except Exception as e:
+            print("    ※ 실적 발표 일정을 받지 못했어요:", e)
+            earn = []
     except Exception as e:
         print("오류가 났어요:", e)
         sys.exit(1)
     data = build(firms, filings, meta, texts, sdays, si_date)
+    data["earn"] = earn
     base = load_base(a.out) or {}
     if base.get("fast"):
         data["fast"] = base["fast"]  # 30분 공시 확인이 어디까지 봤는지 이어받아요
@@ -1685,7 +1788,13 @@ def track(data, mode):
             cal[f"{i['a']}:{e['t']}"] = {"k": i["k"], "t": e["t"], "d": e["d"], "x": e.get("x", ""), "fd": i["d"], "a": i["a"]}
     old = (now - timedelta(days=30)).strftime("%Y-%m-%d")
     h["cal"] = {k: e for k, e in cal.items() if e["d"] >= old}
-    data["cal"] = sorted(h["cal"].values(), key=lambda e: e["d"])
+    extra = list(data.get("earn") or [])  # 실적 발표 예정 (전체 갱신 때 새로 받아요)
+    soon = (now + timedelta(days=60)).strftime("%Y-%m-%d")
+    for f in data["firms"]:  # 정기보고서 마감일 (추정)
+        r = f.get("nxr")
+        if r and old <= r["d"] <= soon:
+            extra.append({"k": f["k"], "t": "due", "d": r["d"], "x": f"{r['f']} 마감 (기간 {r['p'][2:7].replace('-', '.')})"})
+    data["cal"] = sorted(list(h["cal"].values()) + extra, key=lambda e: e["d"])
     try:
         os.makedirs(os.path.dirname(hist_path()), exist_ok=True)
         with open(hist_path(), "w", encoding="utf-8") as fh:
@@ -2121,7 +2230,8 @@ footer{background:var(--ink);color:var(--bg)}footer p{margin:0 0 8px;font-size:1
  <ul class="fl feed" id="feed"></ul></div></section>
 <section data-v="cal" hidden>
  <h1>일정</h1>
- <p class="lead">공시에서 뽑은 주식병합 시행일, FDA 심사 결과 예정일(PDUFA), 임상 결과·시작 발표를 모았어요. 공시 문장에서 자동으로 뽑아서 틀릴 수 있으니 원문을 확인하세요.</p>
+ <p class="lead">실적 발표 예정일, 정기보고서(10-Q·10-K·20-F) 마감일, 주주총회와 안건, 주식병합 시행일, FDA 심사 결과 예정일(PDUFA), 임상 결과·시작 발표를 모았어요. 공시 문장에서 자동으로 뽑거나 계산한 것이라 틀릴 수 있으니 원문을 확인하세요.</p>
+ <div class="ctl" id="calf" style="margin:0 0 6px"></div>
  <div id="calv"></div>
 </section>
 <section data-v="score" hidden>
@@ -2383,7 +2493,8 @@ function flags(f){const a=[];
  if(f.rv!=null&&f.rv>=3)a.push([`거래량 평소의 ${f.rv>=10?Math.round(f.rv):f.rv}배`,'']);
  if(f.run!=null&&f.run>=0&&f.run<6)a.push([`현금 약 ${Math.max(1,Math.round(f.run))}개월치`,'r']);
  if(f.s)a.push(['나스닥 지정: '+f.s,'r']);
- calOf(f.k).filter(e=>e.d>=today).forEach(e=>a.push([`${md(e.d)} ${e.t==='rs'?'주식병합 '+e.x:e.t==='pdufa'?'FDA 심사 결과 예정':e.x}`,'r']));
+ calOf(f.k).filter(e=>e.d>=today||e.t==='due').forEach(e=>{if(e.t==='due'){const dd=Math.round((new Date(e.d)-new Date(today))/864e5);if(dd<0)a.push([`${e.x.split(' ')[0]} 마감 지남`,'r']);else if(dd<=10)a.push([`${md(e.d)} ${e.x.split(' ')[0]} 마감`,'']);return}
+  a.push([`${md(e.d)} ${e.t==='rs'?'주식병합 '+e.x:e.t==='pdufa'?'FDA 심사 결과 예정':e.t==='earn'?'실적 발표'+(e.x?' '+e.x:''):e.x}`,e.t==='earn'||e.t==='mtg'?'':'r'])});
  return a.length?`<div class="flags">${a.map(([t,c])=>`<span class="flag ${c}">${esc(t)}</span>`).join('')}</div>`:''}
 function spark(f){const v=f.sp;if(!v||v.length<3)return '';
  const lo=Math.min(...v),hi=Math.max(...v),w=300,h=60,r=hi-lo||1;
@@ -2394,15 +2505,18 @@ function spark(f){const v=f.sp;if(!v||v.length<3)return '';
   <div class="lab"><span>${esc(md(f.spd&&f.spd[0]))} · 최저 ${px(lo)}</span><span>최고 ${px(hi)} · ${esc(md(f.spd&&f.spd[1]))}</span></div></div>`}
 const SCN={neg:['악재 공시','떨어지면 맞은 쪽'],pos:['호재 공시','오르면 맞은 쪽'],dz:['유상증자 위험 높음','증자 서류가 나오면 맞은 쪽'],acc:['매집 신호 (베타)','오르면 맞은 쪽']};
 const pc=v=>v==null?'<span class="mut">–</span>':`<span class="${v>=0?'up':'dn'}">${v>=0?'+':''}${v.toFixed(1)}%</span>`;
-const CALT={rs:'주식병합 시행',pdufa:'FDA 심사 결과 예정일',ph:'임상 결과 발표',phs:'임상 시작'};
+const CALT={rs:'주식병합 시행',pdufa:'FDA 심사 결과 예정일',ph:'임상 결과 발표',phs:'임상 시작',earn:'실적 발표',due:'정기보고서 마감',mtg:'주주총회'};
 const today=(()=>{const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`})();
-const calTxt=e=>e.t==='rs'?`주식병합 시행 (${esc(e.x)})`:e.t==='pdufa'?'FDA 심사 결과 예정일':esc(e.x||CALT[e.t]);
+const calTxt=e=>e.t==='rs'?`주식병합 시행 (${esc(e.x)})`:e.t==='pdufa'?'FDA 심사 결과 예정일':e.t==='earn'?`실적 발표${e.x?' · '+esc(e.x):''}`:e.t==='due'?esc(e.x)+' (추정)':esc(e.x||CALT[e.t]);
 const calOf=k=>(D.cal||[]).filter(e=>e.k===k);
-function calView(){const C2=D.cal||[];
+let calF='main';const CALG={main:['주요 일정',e=>e.t!=='due'],earn:['실적 발표',e=>e.t==='earn'],mtg:['주주총회',e=>e.t==='mtg'],bio:['FDA·임상',e=>['pdufa','ph','phs'].includes(e.t)],rs:['주식병합',e=>e.t==='rs'],due:['보고서 마감',e=>e.t==='due']};
+function calView(){$('calf').innerHTML=Object.entries(CALG).map(([k,[l]])=>`<button class="chip" data-cf="${k}" aria-pressed="${calF===k}">${l}</button>`).join('');
+ const C2=(D.cal||[]).filter(CALG[calF][1]);
  const up=C2.filter(e=>e.d>=today),past=C2.filter(e=>e.d<today).reverse();
- const row=e=>{const f=BY[e.k];const days=Math.round((new Date(e.d)-new Date(today))/864e5);return `<tr><td><b>${esc(md(e.d))}</b>${e.d>=today?`<small class="mut" style="display:block">${days===0?'오늘':days+'일 뒤'}</small>`:''}</td><td><a href="#s-${esc(e.k)}" style="color:inherit"><b class="f">${esc(e.k)}</b></a> <span class="mut">${esc(f?(f.ko||f.n):'')}</span></td><td><span class="flag ${e.t==='rs'||e.t==='pdufa'?'r':e.t==='phs'?'g':''}">${calTxt(e)}</span></td><td><small class="mut">공시 ${esc(md(e.fd))}</small></td></tr>`};
+ const row=e=>{const f=BY[e.k];const days=Math.round((new Date(e.d)-new Date(today))/864e5);return `<tr><td><b>${esc(md(e.d))}</b>${e.d>=today?`<small class="mut" style="display:block">${days===0?'오늘':days+'일 뒤'}</small>`:''}</td><td><a href="#s-${esc(e.k)}" style="color:inherit"><b class="f">${esc(e.k)}</b></a> <span class="mut">${esc(f?(f.ko||f.n):'')}</span></td><td><span class="flag ${e.t==='rs'||e.t==='pdufa'||(e.t==='due'&&e.d<today)?'r':e.t==='phs'?'g':''}">${calTxt(e)}</span></td><td><small class="mut">${e.fd?'공시 '+esc(md(e.fd)):e.t==='earn'?'nasdaq.com 실적 캘린더':e.t==='due'?(e.d<today?'<b class="dn">마감 지남 · 미제출?</b>':'지난 보고서 기간으로 계산'):''}</small></td></tr>`};
  const tb=(rs,empty)=>rs.length?`<div class="scroll"><table class="sct"><thead><tr><th>날짜</th><th>종목</th><th>내용</th><th></th></tr></thead><tbody>${rs.map(row).join('')}</tbody></table></div>`:`<p class="mut">${empty}</p>`;
- $('calv').innerHTML=`<h2>다가오는 일정</h2>${tb(up,'다가오는 일정이 아직 없어요.')}<h2 style="margin-top:26px">최근 발표 (30일)</h2>${tb(past,'최근 발표가 없어요.')}`}
+ $('calv').innerHTML=calF==='due'?`<h2>마감이 지났는데 아직 보고서가 없을 수 있는 종목</h2>${tb(past,'없어요.')}<h2 style="margin-top:26px">다가오는 마감 (60일)</h2>${tb(up.slice(0,200),'없어요.')}${up.length>200?`<p class="mut">외 ${up.length-200}곳</p>`:''}`
+  :`<h2>다가오는 일정</h2>${tb(up,'다가오는 일정이 아직 없어요.')}<h2 style="margin-top:26px">최근 발표 (30일)</h2>${tb(past,'최근 발표가 없어요.')}`}
 function scoreView(){const S=D.score;
  if(!S||!S.recent||!S.recent.length){$('scv').innerHTML='<p class="mut">기록을 막 시작했어요. 다음 전체 갱신부터 신호가 쌓이고, 하루가 지나면 1일 뒤 결과가 채워져요.</p>';return}
  const cell=r=>r?`${pc(r.avg)}<small class="mut" style="display:block">${r.n}건 · 떨어진 비율 ${r.down}%</small>`:'<span class="mut">아직 없음</span>';
@@ -2509,6 +2623,7 @@ $('alv').addEventListener('click',async e=>{const b=e.target.closest('button');i
  if(b.dataset.on){await turnOn('amsg')}else if(b.dataset.o){const x=b.dataset.o;if(!opt.includes(x)&&!await turnOn('amsg'))return;opt=opt.includes(x)?opt.replace(x,''):(opt+x).split('').sort().join('');await save()}else if(b.dataset.rm){await toggleW(b.dataset.rm,'amsg')}
  alertView()});
 fltUI();
+$('calf').addEventListener('click',e=>{const b=e.target.closest('[data-cf]');if(b){calF=b.dataset.cf;calView()}});
 $('hl').addEventListener('click',e=>{const b=e.target.closest('[data-mv]');if(b){mvDir=b.dataset.mv;home()}});
 $('flt').addEventListener('change',e=>{const k=e.target.dataset.k;if(k){FL[k]=e.target.value;page=0;table()}});
 $('flt').addEventListener('click',e=>{const b=e.target.closest('[data-x]');if(b){FL[b.dataset.x]=!FL[b.dataset.x];b.setAttribute('aria-pressed',FL[b.dataset.x]);page=0;table()}if(e.target.id==='csv')csv()});
