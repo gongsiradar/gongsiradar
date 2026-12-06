@@ -193,6 +193,17 @@ def et_now():
     return (u + timedelta(hours=-4 if start <= u < end else -5)).replace(tzinfo=None)
 
 
+def etk():
+    """한국 시간 - 미국 동부 시간 (겨울 14시간, 서머타임 13시간)"""
+    return round((datetime.now(KST).replace(tzinfo=None) - et_now()).total_seconds() / 3600)
+
+
+def kst_hm(hm):
+    """미국 동부 'HH:MM' → 한국 시간 'HH:MM'"""
+    h, m = hm.split(":")[:2]
+    return f"{(int(h) + etk()) % 24:02d}:{m}"
+
+
 def market_open():
     t = et_now()
     return t.weekday() < 5 and (9, 30) <= (t.hour, t.minute) < (16, 0)
@@ -465,12 +476,13 @@ def one_price(ticker, start, end, skip_date=None):
 
 def set_volume(f, is_open):
     """거래량(tv)·거래대금(tvl)·평소 대비 배수(rv). 장중이면 지금까지 쌓인 양이에요."""
-    v = VOLS.get(f["k"]) if (is_open or not f.get("dv")) else f.get("dv")
-    if not v:
-        v = VOLS.get(f["k"]) or f.get("dv")
+    v = VOLS.get(f["k"]) or f.get("dv")
     if v and f.get("tpx"):
         f["tv"], f["tvl"] = v, v * f["tpx"]
-        f["rv"] = round(v / f["av"], 1) if f.get("av") else None
+        # 최근 주식병합이 있으면 과거 거래량과 단위가 달라 '평소의 몇 배'를 빼요
+        q = QUOTES.get(f["k"])
+        split = f.get("rs") or (q and f.get("px") and not 0.55 <= q[0] / f["px"] <= 1.8)
+        f["rv"] = round(v / f["av"], 1) if f.get("av") and not split else None
     else:
         for k in ("tv", "tvl", "rv"):
             f.pop(k, None)
@@ -516,7 +528,7 @@ def prices(firms, folder):
             f.update(got[f["k"]])
         q = QUOTES.get(f["k"])
         if is_open and q and q[1] is not None:  # 장중: 그 시각 가격과 등락률
-            f.update(tpx=q[0], tchg=q[1], tlab=f"장중 · 미국 동부 {et:%H:%M} 기준")
+            f.update(tpx=q[0], tchg=q[1], tlab=f"장중 · 한국 시간 {datetime.now(KST):%H:%M} 기준")
         elif "dchg" in f:  # 장 마감 후·주말: 마지막 거래일 본장 종가
             f.update(tpx=f["px"], tchg=f["dchg"], tlab=f"{f['dd'][:5].replace('/', '.')} 본장 종가")
         elif q and q[1] is not None:
@@ -1290,6 +1302,8 @@ def build(firms, filings, meta, texts, short_days, si_date=None):
             firm["nw"], firm["nwd"] = nw, d
         if f["form"] in DILUTE_FORMS or "3.02" in it or "증자·주식 매각" in labels:
             firm["dil"] = True
+        if "주식병합(역분할)" in labels:
+            firm["rs"], firm["rv"] = True, None
     for firm in firms.values():
         firm.pop("lsa", None)
     for firm in firms.values():
@@ -1297,7 +1311,7 @@ def build(firms, filings, meta, texts, short_days, si_date=None):
         firm["dz"], firm["dl"], firm["dr"] = dilution(firm)
     rows.sort(key=lambda r: (r["d"], r["a"]), reverse=True)
     return {"updated": datetime.now(KST).strftime("%Y.%m.%d %H:%M"), "days": DAYS,
-            "short_days": short_days, "si_date": si_date, "max": MAX_CAP, "open": market_open(), "site": SITE, "pro": {"price": PRO_PRICE, "url": PRO_URL},
+            "short_days": short_days, "si_date": si_date, "etk": etk(), "max": MAX_CAP, "open": market_open(), "site": SITE, "pro": {"price": PRO_PRICE, "url": PRO_URL},
             "th": {"war": HIGH_WARRANT, "short": SIG["sv_hi"], "si": SIG["si_hi"], "vol": VOL_HI},
             "firms": sorted(firms.values(), key=lambda f: f["k"]), "items": rows}
 
@@ -1483,7 +1497,7 @@ def push_events(data, base, kind):
         for f in new:
             a = f["acc"]
             n += push_send(f"{f['k']} {f.get('ko') or f['n']} · {AL[f['al']]}",
-                           f"미국 동부 {a['w']}부터 30분 동안 1만 주 이상 딱 떨어지는 체결 {a['n']}건 (참고용 베타 신호)",
+                           f"한국 시간 {kst_hm(a['w'])}부터 30분 동안 1만 주 이상 딱 떨어지는 체결 {a['n']}건 (참고용 베타 신호)",
                            watchers(f["k"]), f"{url}#s-{f['k']}")
         if new:
             body = " · ".join(f"{f['k']} {AL[f['al']]}" for f in new[:8]) + (f" 외 {len(new) - 8}곳" if len(new) > 8 else "")
@@ -1601,7 +1615,7 @@ def quick(out):
     for f in firms.values():
         q = QUOTES.get(f["k"])
         if q and q[1] is not None:
-            f.update(tpx=q[0], tchg=q[1], tabs=abs(q[1]), tlab=f"장중 · 미국 동부 {et:%H:%M} 기준")
+            f.update(tpx=q[0], tchg=q[1], tabs=abs(q[1]), tlab=f"장중 · 한국 시간 {datetime.now(KST):%H:%M} 기준")
         set_volume(f, True)
     for f in firms.values():
         f["dz"], f["dl"], f["dr"] = dilution(f)
@@ -1609,6 +1623,7 @@ def quick(out):
     acc_scan(firms, b[-1:] if b else [])
     data["updated"] = datetime.now(KST).strftime("%Y.%m.%d %H:%M")
     data["open"] = True
+    data["etk"] = etk()
     data["quick"] = b[-1] if b else ""
     push_events(data, data, "acc")
     path = write_site(data, out)
@@ -1793,7 +1808,7 @@ footer{background:var(--ink);color:var(--bg)}footer p{margin:0 0 8px;font-size:1
  <ul class="fl feed" id="feed"></ul></div></section>
 <section data-v="acc" hidden>
  <h1>매집 신호 <span class="mut" style="font-size:16px">베타</span></h1>
- <p class="lead">미국 장중 30분마다, 1만 주 이상이면서 천 주 단위로 딱 떨어지는 큰 체결이 반복된 종목이에요. 칸은 미국 동부 시간 30분 단위이고, 초록이 진할수록 신호가 강해요. 누가 샀는지는 알 수 없고 매수 권유가 아니에요.</p>
+ <p class="lead">미국 장중 30분마다, 1만 주 이상이면서 천 주 단위로 딱 떨어지는 큰 체결이 반복된 종목이에요. 칸은 한국 시간 30분 단위이고, 초록이 진할수록 신호가 강해요. 누가 샀는지는 알 수 없고 매수 권유가 아니에요.</p>
  <ul class="wl" id="accl"></ul>
 </section>
 <section data-v="alert" hidden>
@@ -1829,7 +1844,8 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const $=id=>document.getElementById(id);
 const usd=v=>v==null?'–':v>=1e9?`$${(v/1e9).toFixed(1)}B`:v>=1e6?`$${(v/1e6).toFixed(v<1e7?1:0)}M`:`$${Math.round(v/1e3)}K`;
 const px=v=>v==null?'–':`$${v<1?v.toFixed(3):v.toFixed(2)}`;
-const nf=v=>v>=1e6?`${(v/1e6).toFixed(1)}백만`:v>=1e4?`${Math.round(v/1e4)}만`:Math.round(v).toLocaleString();
+const nf=v=>v>=1e8?`${(v/1e8).toFixed(v>=1e9?0:1)}억`:v>=1e4?`${Math.round(v/1e4).toLocaleString()}만`:Math.round(v).toLocaleString();
+const kt=hm=>{const[h,m]=String(hm||'').split(':');if(m==null)return esc(hm);return `${String((+h+(D.etk??14))%24).padStart(2,'0')}:${m.slice(0,2)}`};
 const fd=d=>d&&d.length===8?`${d.slice(0,4)}.${d.slice(4,6)}.${d.slice(6)}`:esc(d||'');
 const ym=d=>esc((d||'').slice(0,7));
 const md=d=>{const s=String(d||'').replace(/[-\/]/g,'');return s.length===8?(s.startsWith('20')?`${+s.slice(4,6)}.${+s.slice(6)}`:`${+s.slice(0,2)}.${+s.slice(2,4)}`):esc(d||'')};
@@ -1845,7 +1861,7 @@ const DL=['낮음','보통','높음','매우 높음'];
 const spk=f=>f.tchg!=null&&f.tchg>=30?`오늘 ${f.tchg>=0?'+':''}${f.tchg.toFixed(0)}%`:f.chg!=null&&f.chg>=50?`최근 ${f.vd||20}거래일 +${f.chg.toFixed(0)}%`:'';
 const AL=['','관찰','매집 신호','강한 매집 신호'];
 const ac=f=>f.al>=2?`<span class="ac a${f.al}">${D.open?'최근':'마지막'} 30분 ${AL[f.al]}</span>`:f.alday?`<span class="ac">오늘 신호 ${f.alday}칸</span>`:'';
-const wl=w=>{const[h,m]=w.split(':');return `${w}~${m==='30'?String(+h+1).padStart(2,'0')+':00':h+':30'}`};
+const wl=w=>{const[h,m]=w.split(':');return `${kt(w)}~${kt(m==='30'?String(+h+1).padStart(2,'0')+':00':h+':30')}`};
 const F=D.firms,byCik={};D.items.forEach(i=>(byCik[i.cik]=byCik[i.cik]||[]).push(i));
 const hot={short:f=>f.pl===3,vol:f=>f.tabs!=null&&f.tabs>=T.vol,neg:f=>f.worst!=null&&f.worst<=-2,st:f=>!!f.s};
 const FIG=[['short','공매도 몰림 신호 높음'],['neg','주요 악재 공시 기업'],['vol',`오늘 ±${T.vol}% 이상 움직인 기업`],['st','나스닥 지정 기업']];
@@ -2003,7 +2019,7 @@ const bad=f=>f.worst!=null&&f.worst<=-2?1:0;
 const shorty=f=>f.pl===3||(f.sipct!=null&&f.sipct>=T.si)?1:0;
 function accPage(){
  const r=F.filter(f=>f.al>=2||f.alday||(f.accw&&f.accw.some(w=>w.lvl>=2))).sort((a,b)=>(b.al||0)-(a.al||0)||(b.alday||0)-(a.alday||0));
- $('accl').innerHTML=r.length?r.map(f=>{const ws=f.accw||[];return `<li><div><a href="#s-${esc(f.k)}"><b class="f">${esc(f.k)}</b></a> <span class="mut">${esc(f.ko||f.n)}</span><div style="margin-top:4px">${ws.map(w=>`<span class="wch w${w.lvl}" title="큰 체결 ${w.n}건">${esc(w.w)}</span>`).join('')}</div></div><div style="text-align:right">${ac(f)}<small class="mut" style="display:block">${chg(f)||''}${f.acc?' · '+wl(f.acc.w):''}</small></div></li>`}).join('')
+ $('accl').innerHTML=r.length?r.map(f=>{const ws=f.accw||[];return `<li><div><a href="#s-${esc(f.k)}"><b class="f">${esc(f.k)}</b></a> <span class="mut">${esc(f.ko||f.n)}</span><div style="margin-top:4px">${ws.map(w=>`<span class="wch w${w.lvl}" title="큰 체결 ${w.n}건">${kt(w.w)}</span>`).join('')}</div></div><div style="text-align:right">${ac(f)}<small class="mut" style="display:block">${chg(f)||''}${f.acc?' · '+wl(f.acc.w):''}</small></div></li>`}).join('')
   :`<li class="mut">${D.open?'지금은 매집 신호가 뜬 종목이 없어요.':'미국 장이 열리면(한국 시간 밤 11시 30분, 서머타임엔 10시 30분) 30분마다 새로 확인해요. 지금은 오늘 쌓인 신호가 없어요.'}</li>`;
 }
 function find(v){v=String(v||'').trim();if(!v)return null;const u=v.toUpperCase(),l=v.toLowerCase();return BY[u]||F.find(f=>(f.ko&&f.ko.includes(v))||f.n.toLowerCase().includes(l))}
@@ -2011,11 +2027,11 @@ function card(f,v){
  if(!f){$('card').innerHTML=v?`<p class="mut" style="margin-top:18px">'${esc(v)}'는 스톡시 대상 종목에 없어요. 시총이 1억 달러를 넘었거나, 나스닥 상장 목록에 없거나, 시총 정보가 없을 수 있어요.</p>`:'<p class="mut" style="margin-top:18px">티커나 회사 이름을 넣어 보세요.</p>';return}
  const a=f.acc,fl=(byCik[f.cik]||[]).map(i=>item(i,false)).join('');
  const ws=f.accw||[];
- const tl=ws.length?`<div style="margin:8px 0 4px">${ws.map(w=>`<span class="wch w${w.lvl}" title="큰 체결 ${w.n}건">${esc(w.w)}</span>`).join('')}</div>`:'';
+ const tl=ws.length?`<div style="margin:8px 0 4px">${ws.map(w=>`<span class="wch w${w.lvl}" title="큰 체결 ${w.n}건">${kt(w.w)}</span>`).join('')}</div>`:'';
  const accb=a?`<div class="accb${a.lvl>=2?'':' none'}"><b>${a.lvl>=2?AL[a.lvl]:'큰 정수 체결 '+a.n+'건 (매집 신호 기준 미만)'} · ${esc(wl(a.w))} <span class="mut">(베타)</span></b>
-  <div class="mut">미국 동부 시간 · 1만 주 이상 천 주 단위 체결 ${a.n}건 · 합계 ${a.sum.toLocaleString()}주 · 직전보다 같거나 높은 가격 ${a.up}% · 같은 크기 ${a.rep[0].toLocaleString()}주 ${a.rep[1]}번 · 그 30분 체결 ${a.all}건 중</div>
+  <div class="mut">한국 시간 · 1만 주 이상 천 주 단위 체결 ${a.n}건 · 합계 ${a.sum.toLocaleString()}주 · 직전보다 같거나 높은 가격 ${a.up}% · 같은 크기 ${a.rep[0].toLocaleString()}주 ${a.rep[1]}번 · 그 30분 체결 ${a.all}건 중</div>
   ${tl}<div class="mut" style="font-size:12px">칸 색: 초록 진함 = 강한 매집 신호, 초록 테두리 = 매집 신호, 회색 = 큰 체결 적음, 흰색 = 없음 · 오늘 신호 ${f.alday||0}칸</div>
-  <table class="tt"><tr><th>시각</th><th>가격</th><th>주수</th></tr>${a.ex.map(x=>`<tr><td>${esc(x[0])}</td><td>${px(x[1])}</td><td>${x[2].toLocaleString()}</td></tr>`).join('')}</table></div>`
+  <table class="tt"><tr><th>시각</th><th>가격</th><th>주수</th></tr>${a.ex.map(x=>`<tr><td>${kt(x[0])}${String(x[0]).length>5?String(x[0]).slice(5):''}</td><td>${px(x[1])}</td><td>${x[2].toLocaleString()}</td></tr>`).join('')}</table></div>`
   :`<div class="accb none"><b>매집 신호 없음 <span class="mut">(베타)</span></b>${tl}<div class="mut">${ws.length?'확인한 30분 칸에서 큰 정수 체결을 찾지 못했어요.':f.tabs!=null?'오늘 많이 움직인 상위 200개에 들지 않아 확인하지 않았거나, 체결 기록을 받지 못했어요.':'주가 데이터가 없어 확인하지 않았어요.'}</div></div>`;
  $('card').innerHTML=`<div class="card"><div class="ch"><div class="nm">${logo(f).replace('class="lg"','class="lg big2"')}<div><div class="tk2">${esc(f.k)}${f.ko?` <span class="ko2">${esc(f.ko)}</span>`:''}</div><div class="mut">${esc(f.n)}${f.ind?' · '+esc(f.ind):''}${f.s?` · <b class="dn">나스닥 지정: ${esc(f.s)}</b>`:''}</div></div></div>
   <div style="text-align:right"><div class="big ${f.tchg>=0?'up':'dn'}">${f.tchg!=null?(f.tchg>=0?'+':'')+f.tchg.toFixed(1)+'%':'–'}</div><div class="mut">${px(f.tpx)} · ${esc(f.tlab||'주가 데이터 없음')}${f.drng!=null&&!D.open?` · 일중 변동폭 ${f.drng.toFixed(0)}%`:''}</div></div></div>
