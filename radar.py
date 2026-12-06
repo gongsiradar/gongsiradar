@@ -18,6 +18,7 @@ import re
 import sys
 import threading
 import time
+import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
@@ -885,6 +886,10 @@ def _meta_one(cik):
         docs = rec.get("primaryDocument") or [""] * len(accs)
         for acc, it, doc in zip(accs, its, docs):
             out[acc] = (it or "", doc or "")
+        for fm, acc, doc, fd in zip(rec.get("form") or [], accs, docs, rec.get("filingDate") or []):
+            if fm in ("10-Q", "10-K", "20-F") and doc:  # 가장 최근 정기보고서 (바이오 일정 찾기용)
+                info["prd"] = [acc, doc, fd, fm]
+                break
     except Exception:
         pass
     return out, info
@@ -1228,17 +1233,18 @@ def analyze(form, level, text, items=""):
     if split and m:
         evs.append({"t": "rs", "d": f"{m.group(3)}-{MONTHS[m.group(1)]:02d}-{int(m.group(2)):02d}", "x": f"{split}:1"})
     if not prospectus:
-        pm = re.search(r"pdufa[^.]{0,100}?" + mon, t)
-        if pm:
-            pd = f"{pm.group(3)}-{MONTHS[pm.group(1)]:02d}-{int(pm.group(2)):02d}"
-            evs.append({"t": "pdufa", "d": pd})
+        fut = catalysts(t)
+        evs += fut
+        if any(e["t"] == "pdufa" for e in fut):
             tags.append((0, "FDA 심사 일정"))
+        if any(e["t"] in ("cat", "catq") for e in fut):
+            tags.append((0, "결과 발표 예정"))
         ph = r"phase\s*(1b|1a|2a|2b|1/2|2/3|i/ii|ii/iii|iii|ii|i|1|2|3)\b"
         res = re.search(ph + r"[^.]{0,80}(topline|top-line|results|data readout|readout|data)", t)
         res2 = None if res else re.search(r"(?:topline|top-line|results|data) (?:from|of) (?:its |the |our )?(?:[a-z-]+ )?" + ph, t)
         go = re.search(r"(?:first patient (?:has been |was )?(?:dosed|enrolled)|dosed (?:the )?first patient|initiat(?:ed|es|ion of)|commence[sd]?)[^.]{0,80}" + ph, t)
         PH = {"i": "1", "ii": "2", "iii": "3", "i/ii": "1/2", "ii/iii": "2/3"}
-        if res or res2:
+        if (res or res2) and not any(e["t"] in ("cat", "catq") for e in fut):  # 앞으로 발표할 예정이면 '발표했다'로 보지 않아요
             g = (res or res2).group(1)
             evs.append({"t": "ph", "x": f"임상 {PH.get(g, g)}상 결과"})
             tags.append((0, "임상 결과 발표"))
@@ -1292,6 +1298,11 @@ def analyze(form, level, text, items=""):
         if e["t"] == "pdufa":
             y, mo, dd = e["d"].split("-")
             out.append(f"FDA 심사 결과 예정일(PDUFA)이 {int(mo)}월 {int(dd)}일이에요.")
+        elif e["t"] == "cat":
+            y, mo, dd = e["d"].split("-")
+            out.append(f"{int(mo)}월 {int(dd)}일에 {'학회에서 ' if '학회' in e['x'] else ''}결과·데이터를 발표할 예정이에요.")
+        elif e["t"] == "catq":
+            out.append(e["x"].split(" 결과")[0] + "에 결과 발표를 예상한다고 밝혔어요.")
         elif e["t"] in ("ph", "phs"):
             out.append(e["x"] + ("를 발표했어요." if e["t"] == "ph" else "을 알렸어요."))
     for lab in sorted(labels, key=lambda x: -abs(next(s for s, l in tags if l == x))):
@@ -1329,6 +1340,112 @@ PROPOSALS = [
     (r"merger|business combination", "합병", 0),
     (r"election of (directors|the director)", "이사 선임", 0),
 ]
+
+
+QWORD = {"first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4}
+
+
+def _q_end(y, q):
+    return str(_month_end(y, q * 3))
+
+
+def catalysts(t, src=""):
+    """앞으로의 바이오 일정: PDUFA 날짜, '○월 ○일에 결과 발표 예정', 학회 발표 예정, '2027년 1분기 결과 예상'."""
+    mon = "(" + "|".join(MONTHS) + r") (\d{1,2}),? (\d{4})"
+    day = lambda m, o=0: f"{m.group(3 + o)}-{MONTHS[m.group(1 + o)]:02d}-{int(m.group(2 + o)):02d}"
+    evs, seen = [], set()
+    def add(e):
+        k = (e["t"], e["d"])
+        if k not in seen:
+            seen.add(k)
+            evs.append(dict(e, src=src) if src else e)
+    for m in re.finditer(r"pdufa[^.]{0,120}?" + mon, t):
+        add({"t": "pdufa", "d": day(m)})
+    what = r"(topline|top-line|interim|final|preliminary|clinical)?\s*(data|results|readout)"
+    for m in re.finditer(r"(?:will|to|plans to|expects to|intends to) (?:report|announce|release|present|share|host)[^.]{0,120}?"
+                         + what + r"[^.]{0,120}?\bon " + mon, t):
+        add({"t": "cat", "d": day(m, 2), "x": "결과·데이터 발표 예정"})
+    for m in re.finditer(r"(?:will (?:deliver an? |give an? )?(?:oral |poster )?present(?:ation)?|presentation)[^.]{0,80}?(?:data|results|poster)"
+                         r"[^.]{0,120}?\bon " + mon, t):
+        add({"t": "cat", "d": day(m), "x": "학회 데이터 발표 예정"})
+    for m in re.finditer(what + r"[^.]{0,100}?(?:expected|anticipated|expects|anticipates|planned|on track)[^.]{0,60}?"
+                         r"(?:in|during|by) (?:the )?(first|1st|second|2nd|third|3rd|fourth|4th) (quarter|half) (?:of )?(\d{4})", t):
+        q = QWORD[m.group(3)]
+        q = q if m.group(4) == "quarter" else q * 2
+        y = int(m.group(5))
+        label = f"{y}년 {QWORD[m.group(3)]}분기" if m.group(4) == "quarter" else f"{y}년 {'상' if QWORD[m.group(3)] == 1 else '하'}반기"
+        add({"t": "catq", "d": _q_end(y, q), "x": f"{label} 결과 발표 예상"})
+    return evs
+
+
+BIO_IND = re.compile(r"pharmaceutical|biological|medicinal|in vitro|diagnostic|surgical|medical|biotech", re.I)
+
+
+def periodic_catalysts(firms, cache):
+    """제약·바이오·의료기기 회사의 최신 10-Q·10-K·20-F에서 앞으로의 FDA·임상 일정을 찾아요.
+    보고서가 바뀐 회사만 새로 읽어요 (cache: {cik: {acc, ev}})."""
+    from concurrent.futures import ThreadPoolExecutor
+    todo = [f for f in firms.values() if f.get("prd") and BIO_IND.search(f.get("ind") or "")
+            and cache.get(f["cik"], {}).get("acc") != f["prd"][0]][:PERIODIC_MAX]
+
+    def one(f):
+        acc, doc, fd, fm = f["prd"]
+        try:
+            raw = fetch(f"https://www.sec.gov/Archives/edgar/data/{int(f['cik'])}/{acc.replace('-', '')}/{doc}", timeout=40)
+            t = clean(raw[:6_000_000]).lower()
+            return f["cik"], {"acc": acc, "ev": catalysts(t, f"{fm} {fd[2:7].replace('-', '.')}")}
+        except Exception:
+            return f["cik"], None
+    with ThreadPoolExecutor(max_workers=SEC_WORKERS) as pool:
+        for c, r in pool.map(one, todo):
+            if r:
+                cache[c] = r
+    print(f"    바이오 정기보고서 새로 읽음 {len(todo)}곳 (저장된 곳 {len(cache)}곳)")
+
+
+CTG = ("https://clinicaltrials.gov/api/v2/studies?query.spons={}&pageSize=50&format=json"
+       "&filter.overallStatus=RECRUITING,ACTIVE_NOT_RECRUITING,NOT_YET_RECRUITING,ENROLLING_BY_INVITATION")
+NAME_TAIL = re.compile(r"\b(inc|corp|corporation|co|company|ltd|limited|plc|holdings?|group|n\.?v|s\.?a|ag|se|llc|l\.?p)\b\.?", re.I)
+
+
+def ctg_trials(firms, cache):
+    """ClinicalTrials.gov(미국 정부 임상시험 등록)에서 회사가 주관하는 진행 중 임상의 '주요 결과 수집 종료 예정일'을 받아요.
+    1주일에 한 번씩 새로 받아요 (cache: {cik: {day, ev}})."""
+    today = datetime.now(KST).date()
+    todo = [f for f in firms.values() if BIO_IND.search(f.get("ind") or "")
+            and (today - datetime.strptime(cache.get(f["cik"], {}).get("day", "2000-01-01"), "%Y-%m-%d").date()).days >= 7][:CTG_MAX]
+    n = 0
+    for f in todo:
+        core = NAME_TAIL.sub("", f["n"]).replace(",", " ").strip()
+        core = re.sub(r"\s+", " ", core)
+        if len(core) < 3:
+            continue
+        try:
+            time.sleep(0.4)
+            d = json.loads(fetch(CTG.format(urllib.parse.quote(core)), sec=False, timeout=25))
+        except Exception:
+            continue
+        ev = []
+        key = " ".join(core.lower().split(" ")[:2])  # 앞 두 단어가 주관사 이름에 들어 있어야 해요
+        for st in d.get("studies") or []:
+            ps = st.get("protocolSection") or {}
+            lead = (((ps.get("sponsorCollaboratorsModule") or {}).get("leadSponsor") or {}).get("name") or "").lower()
+            if key not in lead:  # 회사가 주관하는 임상만
+                continue
+            pcd = ((ps.get("statusModule") or {}).get("primaryCompletionDateStruct") or {}).get("date") or ""
+            if len(pcd) == 7:
+                pcd = str(_month_end(int(pcd[:4]), int(pcd[5:7])))
+            if not pcd or pcd < str(today) or pcd > str(today + timedelta(days=550)):
+                continue
+            phases = (ps.get("designModule") or {}).get("phases") or []
+            ph = "/".join(p.replace("PHASE", "").replace("EARLY_", "초기 ") for p in phases if p != "NA") or ""
+            title = ((ps.get("identificationModule") or {}).get("briefTitle") or "")[:60]
+            nct = (ps.get("identificationModule") or {}).get("nctId") or ""
+            ev.append({"t": "ctg", "d": pcd, "x": f"임상{' ' + ph + '상' if ph else ''} 결과 수집 종료 예정", "ti": title, "nct": nct})
+        ev.sort(key=lambda e: e["d"])
+        cache[f["cik"]] = {"day": str(today), "ev": ev[:4]}
+        n += 1
+    print(f"    ClinicalTrials.gov 새로 확인 {n}곳 (저장된 곳 {len(cache)}곳)")
 
 
 def proxy(t):
@@ -1580,11 +1697,13 @@ def main():
         except Exception as e:
             print("    ※ 실적 발표 일정을 받지 못했어요:", e)
             earn = []
+        bio = bio_schedule(firms)
     except Exception as e:
         print("오류가 났어요:", e)
         sys.exit(1)
     data = build(firms, filings, meta, texts, sdays, si_date)
     data["earn"] = earn
+    data["bio"] = bio
     base = load_base(a.out) or {}
     if base.get("fast"):
         data["fast"] = base["fast"]  # 30분 공시 확인이 어디까지 봤는지 이어받아요
@@ -1710,11 +1829,43 @@ def push_events(data, base, kind):
 
 # ───────── 신호 성적표 ─────────
 HIST_DAYS = 120                                   # 이보다 오래된 기록은 지워요
+PERIODIC_MAX = 150                                # 한 번에 새로 읽을 바이오 정기보고서 수
+CTG_MAX = 200                                     # 한 번에 새로 확인할 ClinicalTrials.gov 회사 수
 CHECKS = (("d1", 1), ("w1", 7), ("m1", 30))       # 신호가 뜬 뒤 1일·1주·1달 뒤 주가 변화
 
 
 def hist_path():
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), "hist", "history.json")
+
+
+def save_hist(h):
+    try:
+        os.makedirs(os.path.dirname(hist_path()), exist_ok=True)
+        with open(hist_path(), "w", encoding="utf-8") as fh:
+            json.dump(h, fh, ensure_ascii=False, separators=(",", ":"))
+    except Exception as e:
+        print("    ※ 기록을 저장하지 못했어요:", e)
+
+
+def bio_schedule(firms):
+    """바이오 일정(정기보고서 속 PDUFA·결과 예정, ClinicalTrials.gov 종료 예정)을 모아 data['bio']로"""
+    h = load_hist()
+    per, ctg = h.setdefault("per", {}), h.setdefault("ctg", {})
+    try:
+        periodic_catalysts(firms, per)
+    except Exception as e:
+        print("    ※ 바이오 정기보고서 확인 오류:", e)
+    try:
+        ctg_trials(firms, ctg)
+    except Exception as e:
+        print("    ※ ClinicalTrials.gov 확인 오류:", e)
+    save_hist(h)
+    out = []
+    for src in (per, ctg):
+        for c, v in src.items():
+            if c in firms:
+                out += [dict(e, k=firms[c]["k"]) for e in v.get("ev", [])]
+    return out
 
 
 def load_hist():
@@ -1796,22 +1947,20 @@ def track(data, mode):
         e["d"] = iso_day(e["d"])
     old = (now - timedelta(days=30)).strftime("%Y-%m-%d")
     h["cal"] = {k: e for k, e in cal.items() if e["d"] >= old}
-    extra = list(data.get("earn") or [])  # 실적 발표 예정 (전체 갱신 때 새로 받아요)
+    extra = list(data.get("earn") or []) + list(data.get("bio") or [])  # 실적 발표·바이오 일정 (전체 갱신 때 새로 받아요)
     soon = (now + timedelta(days=60)).strftime("%Y-%m-%d")
     for f in data["firms"]:  # 정기보고서 마감일 (추정)
         r = f.get("nxr")
         if r and old <= r["d"] <= soon:
             extra.append({"k": f["k"], "t": "due", "d": r["d"], "x": f"{r['f']} 마감 (기간 {r['p'][2:7].replace('-', '.')})"})
-    data["cal"] = sorted(list(h["cal"].values()) + extra, key=lambda e: e["d"])
+    uniq = {}
+    for e in list(h["cal"].values()) + extra:
+        uniq.setdefault((e["k"], e["t"], e["d"]), e)
+    data["cal"] = sorted(uniq.values(), key=lambda e: e["d"])
     from collections import Counter
     up = Counter(e["t"] for e in data["cal"] if e["d"] >= today)
     print("    다가오는 일정: " + ", ".join(f"{k} {v}" for k, v in sorted(up.items())))
-    try:
-        os.makedirs(os.path.dirname(hist_path()), exist_ok=True)
-        with open(hist_path(), "w", encoding="utf-8") as fh:
-            json.dump(h, fh, ensure_ascii=False, separators=(",", ":"))
-    except Exception as e:
-        print("    ※ 성적표 기록을 저장하지 못했어요:", e)
+    save_hist(h)
     data["score"] = score_summary(h)
     s = data["score"]
     print(f"    성적표: 기록 {len(h['ev'])}건 (" + ", ".join(f"{k} {v['n']}" for k, v in s["by"].items()) + ")")
@@ -2242,7 +2391,7 @@ footer{background:var(--ink);color:var(--bg)}footer p{margin:0 0 8px;font-size:1
  <ul class="fl feed" id="feed"></ul></div></section>
 <section data-v="cal" hidden>
  <h1>일정</h1>
- <p class="lead">앞으로 다가오는 실적 발표 예정일, 정기보고서(10-Q·10-K·20-F) 마감일, 주주총회와 안건, 주식병합 시행일, FDA 심사 결과 예정일(PDUFA)을 모았어요. 공시 문장에서 자동으로 뽑거나 계산한 것이라 틀릴 수 있으니 원문을 확인하세요.</p>
+ <p class="lead">앞으로 다가오는 실적 발표 예정일, 정기보고서(10-Q·10-K·20-F) 마감일, 주주총회와 안건, 주식병합 시행일, FDA 심사 결과 예정일(PDUFA), 임상 결과 발표 예정, ClinicalTrials.gov의 임상 결과 수집 종료 예정일을 모았어요. 공시 문장에서 자동으로 뽑거나 계산한 것이라 틀릴 수 있으니 원문을 확인하세요.</p>
  <div class="ctl" id="calf" style="margin:0 0 6px"></div>
  <div id="calv"></div>
 </section>
@@ -2505,7 +2654,7 @@ function flags(f){const a=[];
  if(f.rv!=null&&f.rv>=3)a.push([`거래량 평소의 ${f.rv>=10?Math.round(f.rv):f.rv}배`,'']);
  if(f.run!=null&&f.run>=0&&f.run<6)a.push([`현금 약 ${Math.max(1,Math.round(f.run))}개월치`,'r']);
  if(f.s)a.push(['나스닥 지정: '+f.s,'r']);
- calOf(f.k).filter(e=>e.d>=today||e.t==='due').forEach(e=>{if(e.t==='due'){const dd=Math.round((new Date(e.d)-new Date(today))/864e5);if(dd<0)a.push([`${e.x.split(' ')[0]} 마감 지남`,'r']);else if(dd<=10)a.push([`${md(e.d)} ${e.x.split(' ')[0]} 마감`,'']);return}
+ calOf(f.k).filter(e=>(e.d>=today||e.t==='due')&&e.t!=='ctg'&&e.t!=='catq').forEach(e=>{if(e.t==='due'){const dd=Math.round((new Date(e.d)-new Date(today))/864e5);if(dd<0)a.push([`${e.x.split(' ')[0]} 마감 지남`,'r']);else if(dd<=10)a.push([`${md(e.d)} ${e.x.split(' ')[0]} 마감`,'']);return}
   a.push([`${md(e.d)} ${e.t==='rs'?'주식병합 '+e.x:e.t==='pdufa'?'FDA 심사 결과 예정':e.t==='earn'?'실적 발표'+(e.x?' '+e.x:''):e.x}`,e.t==='earn'||e.t==='mtg'?'':'r'])});
  return a.length?`<div class="flags">${a.map(([t,c])=>`<span class="flag ${c}">${esc(t)}</span>`).join('')}</div>`:''}
 function spark(f){const v=f.sp;if(!v||v.length<3)return '';
@@ -2517,15 +2666,15 @@ function spark(f){const v=f.sp;if(!v||v.length<3)return '';
   <div class="lab"><span>${esc(md(f.spd&&f.spd[0]))} · 최저 ${px(lo)}</span><span>최고 ${px(hi)} · ${esc(md(f.spd&&f.spd[1]))}</span></div></div>`}
 const SCN={neg:['악재 공시','떨어지면 맞은 쪽'],pos:['호재 공시','오르면 맞은 쪽'],dz:['유상증자 위험 높음','증자 서류가 나오면 맞은 쪽'],acc:['매집 신호 (베타)','오르면 맞은 쪽']};
 const pc=v=>v==null?'<span class="mut">–</span>':`<span class="${v>=0?'up':'dn'}">${v>=0?'+':''}${v.toFixed(1)}%</span>`;
-const CALT={rs:'주식병합 시행',pdufa:'FDA 심사 결과 예정일',ph:'임상 결과 발표',phs:'임상 시작',earn:'실적 발표',due:'정기보고서 마감',mtg:'주주총회'};
+const CALT={rs:'주식병합 시행',pdufa:'FDA 심사 결과 예정일',ph:'임상 결과 발표',phs:'임상 시작',earn:'실적 발표',due:'정기보고서 마감',mtg:'주주총회',cat:'결과 발표 예정',catq:'결과 발표 예상',ctg:'임상 종료 예정'};
 const today=(()=>{const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`})();
-const calTxt=e=>e.t==='rs'?`주식병합 시행 (${esc(e.x)})`:e.t==='pdufa'?'FDA 심사 결과 예정일':e.t==='earn'?`실적 발표${e.x?' · '+esc(e.x):''}`:e.t==='due'?esc(e.x)+' (추정)':esc(e.x||CALT[e.t]);
+const calTxt=e=>e.t==='ctg'?`${esc(e.x)}${e.ti?`<small class="mut" style="display:block;font-weight:400">${esc(e.ti)}</small>`:''}`:e.t==='rs'?`주식병합 시행 (${esc(e.x)})`:e.t==='pdufa'?'FDA 심사 결과 예정일':e.t==='earn'?`실적 발표${e.x?' · '+esc(e.x):''}`:e.t==='due'?esc(e.x)+' (추정)':esc(e.x||CALT[e.t]);
 const calOf=k=>(D.cal||[]).filter(e=>e.k===k);
-let calF='main';const CALG={main:['주요 일정',e=>!['due','ph','phs'].includes(e.t)],earn:['실적 발표',e=>e.t==='earn'],mtg:['주주총회',e=>e.t==='mtg'],bio:['FDA 심사',e=>e.t==='pdufa'],rs:['주식병합',e=>e.t==='rs'],due:['보고서 마감',e=>e.t==='due']};
+let calF='main';const CALG={main:['주요 일정',e=>!['due','ph','phs'].includes(e.t)],earn:['실적 발표',e=>e.t==='earn'],mtg:['주주총회',e=>e.t==='mtg'],bio:['FDA·임상',e=>['pdufa','cat','catq','ctg'].includes(e.t)],rs:['주식병합',e=>e.t==='rs'],due:['보고서 마감',e=>e.t==='due']};
 function calView(){$('calf').innerHTML=Object.entries(CALG).map(([k,[l]])=>`<button class="chip" data-cf="${k}" aria-pressed="${calF===k}">${l}</button>`).join('');
  const C2=(D.cal||[]).filter(CALG[calF][1]);
  const up=C2.filter(e=>e.d>=today),past=C2.filter(e=>e.d<today).reverse();
- const row=e=>{const f=BY[e.k];const days=Math.round((new Date(e.d)-new Date(today))/864e5);return `<tr><td><b>${esc(md(e.d))}</b>${e.d>=today?`<small class="mut" style="display:block">${days===0?'오늘':days+'일 뒤'}</small>`:''}</td><td><a href="#s-${esc(e.k)}" style="color:inherit"><b class="f">${esc(e.k)}</b></a> <span class="mut">${esc(f?(f.ko||f.n):'')}</span></td><td><span class="flag ${e.t==='rs'||e.t==='pdufa'||(e.t==='due'&&e.d<today)?'r':e.t==='phs'?'g':''}">${calTxt(e)}</span></td><td><small class="mut">${e.fd?'공시 '+esc(md(e.fd)):e.t==='earn'?'nasdaq.com 실적 캘린더':e.t==='due'?(e.d<today?'<b class="dn">마감 지남 · 미제출?</b>':'지난 보고서 기간으로 계산'):''}</small></td></tr>`};
+ const row=e=>{const f=BY[e.k];const days=Math.round((new Date(e.d)-new Date(today))/864e5);return `<tr><td><b>${e.t==='catq'?esc(e.x.split(' 결과')[0]):e.t==='ctg'?esc(e.d.slice(0,7).replace('-','.')):esc(md(e.d))}</b>${e.d>=today&&e.t!=='catq'?`<small class="mut" style="display:block">${days===0?'오늘':days+'일 뒤'}</small>`:''}</td><td><a href="#s-${esc(e.k)}" style="color:inherit"><b class="f">${esc(e.k)}</b></a> <span class="mut">${esc(f?(f.ko||f.n):'')}</span></td><td><span class="flag ${e.t==='rs'||e.t==='pdufa'||(e.t==='due'&&e.d<today)?'r':e.t==='phs'?'g':''}">${calTxt(e)}</span></td><td><small class="mut">${e.src?esc(e.src):e.nct?`<a href="https://clinicaltrials.gov/study/${esc(e.nct)}" target="_blank" rel="noopener" style="color:inherit">ClinicalTrials.gov ${esc(e.nct)}</a>`:e.fd?'공시 '+esc(md(e.fd)):e.t==='earn'?'nasdaq.com 실적 캘린더':e.t==='due'?(e.d<today?'<b class="dn">마감 지남 · 미제출?</b>':'지난 보고서 기간으로 계산'):''}</small></td></tr>`};
  const tb=(rs,empty)=>rs.length?`<div class="scroll"><table class="sct"><thead><tr><th>날짜</th><th>종목</th><th>내용</th><th></th></tr></thead><tbody>${rs.map(row).join('')}</tbody></table></div>`:`<p class="mut">${empty}</p>`;
  $('calv').innerHTML=calF==='due'?`<h2>다가오는 마감 (60일)</h2>${tb(up.slice(0,200),'없어요.')}${up.length>200?`<p class="mut">외 ${up.length-200}곳</p>`:''}`
   :`<h2>다가오는 일정</h2>${tb(up,'다가오는 일정이 아직 없어요.')}`}
