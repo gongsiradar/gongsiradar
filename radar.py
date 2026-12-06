@@ -1178,6 +1178,11 @@ def _meta_one(cik):
             if fm in ("10-Q", "10-K", "20-F") and doc:  # 가장 최근 정기보고서 (바이오 일정 찾기용)
                 info["prd"] = [acc, doc, fd, fm]
                 break
+        lim = str(datetime.now(KST).date() - timedelta(days=30))
+        f4 = [[acc, doc, fd] for fm, acc, doc, fd in zip(rec.get("form") or [], accs, docs, rec.get("filingDate") or [])
+              if fm == "4" and doc and fd >= lim]
+        if f4:
+            info["f4"] = f4[:40]  # 내부자 거래 신고 원문 (매수·매도 방향 확인용)
     except Exception:
         pass
     return out, info
@@ -1248,6 +1253,68 @@ def insiders(forms, dates):
     if last144:
         out["l144"] = last144
     return {"ins": out} if out else {}
+
+
+def _x(tag, s):
+    m = re.search(rf"<{tag}>\s*(?:<value>)?\s*([^<]*?)\s*(?:</value>)?\s*</{tag}>", s, re.S)
+    return m.group(1).strip() if m else ""
+
+
+def form4(cik, acc, doc):
+    """Form 4 XML에서 장내 매수(P)·매도(S)만 뽑아요. {b: 매수 주식, bv: 매수 금액, s: 매도 주식, sv: 매도 금액, who}"""
+    xml = doc.split("/")[-1]
+    try:
+        x = fetch(f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{acc.replace('-', '')}/{xml}", timeout=25)
+    except Exception:
+        return None
+    if "<ownershipDocument" not in x:
+        return None
+    who = _x("rptOwnerName", x)
+    role = ("대표·임원" if _x("isOfficer", x) in ("1", "true") else "") or ("이사" if _x("isDirector", x) in ("1", "true") else "") \
+        or ("10% 대주주" if _x("isTenPercentOwner", x) in ("1", "true") else "")
+    out = {"b": 0, "bv": 0.0, "s": 0, "sv": 0.0, "who": who, "role": role}
+    for t in re.findall(r"<nonDerivativeTransaction>(.*?)</nonDerivativeTransaction>", x, re.S):
+        code = _x("transactionCode", t)
+        try:
+            sh = float(_x("transactionShares", t) or 0)
+            px = float(_x("transactionPricePerShare", t) or 0)
+        except ValueError:
+            continue
+        if code == "P":
+            out["b"] += sh
+            out["bv"] += sh * px
+        elif code == "S":
+            out["s"] += sh
+            out["sv"] += sh * px
+    return out
+
+
+def insider_trades(firms):
+    """최근 30일 Form 4에서 내부자 장내 매수·매도를 모아 회사에 붙여요. 이미 읽은 신고는 기록(h['f4'])에서 꺼내요."""
+    from concurrent.futures import ThreadPoolExecutor
+    h = load_hist()
+    cache = h.setdefault("f4", {})
+    todo = [(f["cik"], a, d) for f in firms.values() for a, d, _ in (f.get("f4") or []) if a not in cache][:800]
+    with ThreadPoolExecutor(max_workers=SEC_WORKERS) as pool:
+        for (c, a, d), r in zip(todo, pool.map(lambda x: form4(*x), todo)):
+            if r is not None:
+                cache[a] = r
+    keep = {a for f in firms.values() for a, _, _ in (f.get("f4") or [])}
+    h["f4"] = {a: v for a, v in cache.items() if a in keep}
+    save_hist(h)
+    n = 0
+    for f in firms.values():
+        rs = [h["f4"][a] for a, _, _ in (f.get("f4") or []) if a in h["f4"]]
+        f.pop("itr", None)
+        b, bv, s_, sv = sum(r["b"] for r in rs), sum(r["bv"] for r in rs), sum(r["s"] for r in rs), sum(r["sv"] for r in rs)
+        if b or s_:
+            f["itr"] = {"b": round(b), "bv": round(bv), "s": round(s_), "sv": round(sv),
+                        "nb": len({r["who"] for r in rs if r["b"]}), "ns": len({r["who"] for r in rs if r["s"]}),
+                        "top": sorted(({"who": r["who"], "role": r["role"], "b": round(r["b"]), "s": round(r["s"])} for r in rs if r["b"] or r["s"]),
+                                      key=lambda r: -(r["b"] + r["s"]))[:3]}
+            n += 1
+        f.pop("f4", None)
+    print(f"    내부자 거래 신고 새로 읽음 {len(todo)}건 · 장내 매수·매도가 있는 종목 {n}곳")
 
 
 def next_report(forms, rdates, fye):
@@ -2022,6 +2089,10 @@ def main():
             pump_history(firms)
         except Exception as e:
             print("    ※ 급등 후 급락 이력 오류:", e)
+        try:
+            insider_trades(firms)
+        except Exception as e:
+            print("    ※ 내부자 거래 오류:", e)
         tick = {f["k"] for f in firms.values()}
         try:
             h = load_hist()
@@ -2845,13 +2916,13 @@ function head(){
  $('leg').innerHTML=PRO?[-3,-2,-1,0,1,2,3].map(p=>pb(p)).join(''):[-1,0,1].map(p=>pb(p)).join('')+lockP;
  $('bars').innerHTML=e.length?e.map(([k,v])=>`<div class="row"><span>${esc(k)}</span><div class="bar"><i class="${v.g*2>v.n?'p':''}" style="width:${v.n/mx*100}%"></i></div><span class="n">${v.n}</span></div>`).join(''):'<div class="mut">해당 공시가 없어요.</div>';
 }
-const FL={px:'',cap:'',chg:'',vol:'',ind:'',xd:false,xs:false,xb:false};
+const FL={px:'',cap:'',chg:'',vol:'',ind:'',xd:false,xs:false,xb:false,ib:false,rh:false};
 const RNG={px:{'':[null,null],a:[0,1],b:[1,5],c:[5,null]},cap:{'':[null,null],a:[0,1e7],b:[1e7,5e7],c:[5e7,null]}};
 const inR=(v,[lo,hi])=>lo==null&&hi==null||(v!=null&&(lo==null||v>=lo)&&(hi==null||v<hi));
 const passF=f=>inR(f.tpx,RNG.px[FL.px])&&inR(f.cap,RNG.cap[FL.cap])
  &&(!FL.chg||(f.tchg!=null&&(FL.chg==='up'?f.tchg>=10:FL.chg==='dn'?f.tchg<=-10:f.tchg>=30)))
  &&(!FL.vol||(FL.vol==='m'?f.tv>=1e6:FL.vol==='x'?f.rv>=2:f.tvl>=1e6))
- &&(!FL.ind||f.ind===FL.ind)&&!(FL.xd&&f.dl>=2)&&!(FL.xs&&shorty(f))&&!(FL.xb&&bad(f));
+ &&(!FL.ind||f.ind===FL.ind)&&!(FL.xd&&f.dl>=2)&&!(FL.xs&&shorty(f))&&!(FL.xb&&bad(f))&&!(FL.ib&&!(f.itr&&f.itr.b))&&!(FL.rh&&!(f.sho||haltOf(f.k).length));
 const IND=Object.entries(F.reduce((m,f)=>{if(f.ind)m[f.ind]=(m[f.ind]||0)+1;return m},{})).sort((a,b)=>b[1]-a[1]);
 function fltUI(){const sel=(k,l,o)=>`<select data-k="${k}" aria-label="${l}">${o.map(([v,t])=>`<option value="${v}"${FL[k]===v?' selected':''}>${t}</option>`).join('')}</select>`;
  $('flt').innerHTML=sel('px','주가',[['','주가 전체'],['a','$1 미만'],['b','$1~5'],['c','$5 이상']])
@@ -2859,7 +2930,7 @@ function fltUI(){const sel=(k,l,o)=>`<select data-k="${k}" aria-label="${l}">${o
   +sel('chg','오늘 변동',[['','오늘 변동 전체'],['up','+10% 이상'],['big','+30% 이상'],['dn','-10% 이하']])
   +sel('vol','거래량',[['','거래량 전체'],['m','100만 주 이상'],['x','평소의 2배 이상'],['d','거래대금 $100만 이상']])
   +sel('ind','업종',[['','업종 전체'],...IND.map(([k,n])=>[k,`${k} (${n})`])])
-  +[['xd','유상증자 위험 빼기'],['xs','공매도 많음 빼기'],['xb','최근 악재 빼기']].map(([k,l])=>`<button class="chip" data-x="${k}" aria-pressed="${FL[k]}">${l}</button>`).join('')
+  +[['xd','유상증자 위험 빼기'],['xs','공매도 많음 빼기'],['xb','최근 악재 빼기'],['ib','내부자 매수만'],['rh','거래 정지·Reg SHO만']].map(([k,l])=>`<button class="chip" data-x="${k}" aria-pressed="${FL[k]}">${l}</button>`).join('')
   +'<button class="chip" id="csv">CSV 받기</button>';
  $('flt').querySelectorAll('select').forEach(x=>x.value=FL[x.dataset.k]);}
 function rows(){const s=q.trim().toLowerCase();
@@ -3022,6 +3093,8 @@ function flags(f){const a=[];
  if(f.b01)a.push([`$0.10 이하 ${f.b01}거래일`,'r']);
  else if(f.b1>=30)a.push([`$1 미만 ${f.b1}거래일 연속`,'r']);
  if(recentRS(f).length)a.push([`최근 1년 주식병합 ${recentRS(f).length}번`,'']);
+ if(f.itr&&f.itr.b)a.push([`내부자 매수 ${usd(f.itr.bv)}`,'g']);
+ if(f.itr&&f.itr.s)a.push([`내부자 매도 ${usd(f.itr.sv)}`,'r']);
  if((f.ins||{})['144'])a.push(['내부자 매도 예정 신고','r']);
  if((f.ins||{})['13d'])a.push(['5% 대주주 신고 (13D)','']);
  if(f.sh&&f.sh<5e6)a.push(['주식 수 적음','']);
@@ -3075,12 +3148,15 @@ function pennyBlock(f){const I=f.ins||{},rows=[];
  const H=haltOf(f.k);if(H.length)rows.push(['최근 거래 정지',`${H.length}번`,H.slice(0,3).map(h=>`${h.at.slice(5).replace('-','.')} ${h.r}${h.res?' → '+h.res+' 재개':' (정지 중)'}`).join(' · '),H.some(h=>!h.res)?'r':'']);
  if(f.sho)rows.push(['Reg SHO 지정',`${fdi(f.sho.s)}부터 ${f.sho.n}일째`,'결제 불이행(주식을 제때 못 넘긴 거래)이 5거래일 넘게 쌓인 종목이에요. 13거래일 넘게 이어지면 공매도 쪽에 강제 상환 의무가 생겨 숏 스퀴즈 이야기가 자주 나와요','r']);
  if(I['144'])rows.push(['내부자 매도 예정 신고 (Form 144)',`최근 30일 ${I['144']}건`,`임원·대주주가 주식을 팔겠다고 신고했어요${I.l144?' (마지막 '+md(I.l144)+')':''}`,'r']);
- if(I['4'])rows.push(['내부자 거래 신고 (Form 4)',`최근 30일 ${I['4']}건`,'임원·10% 대주주의 매수·매도·보상 신고예요. 사고판 방향은 원문에서 확인하세요','']);
+ const T=f.itr;
+ if(T&&T.b)rows.push(['내부자 장내 매수 (30일)',`${nf(T.b)}주 · ${usd(T.bv)}`,`${T.nb}명이 직접 샀어요. `+T.top.filter(r=>r.b).map(r=>`${r.who}${r.role?' ('+r.role+')':''}`).join(', '),'g']);
+ if(T&&T.s)rows.push(['내부자 장내 매도 (30일)',`${nf(T.s)}주 · ${usd(T.sv)}`,`${T.ns}명이 팔았어요. `+T.top.filter(r=>r.s).map(r=>`${r.who}${r.role?' ('+r.role+')':''}`).join(', '),'r']);
+ if(I['4']&&!(T&&(T.b||T.s)))rows.push(['내부자 거래 신고 (Form 4)',`최근 30일 ${I['4']}건`,'장내 매수·매도는 없고 주식 보상·옵션 행사 같은 신고예요','']);
  if(I['13d']||I['13g'])rows.push(['5% 이상 대주주 신고',`최근 90일 ${[I['13d']?'13D '+I['13d']+'건':'',I['13g']?'13G '+I['13g']+'건':''].filter(Boolean).join(' · ')}`,I['13d']?'13D는 경영에 관여할 수 있는 지분 신고예요':'13G는 단순 투자 목적 지분 신고예요','']);
  if(f.sh)rows.push(['발행주식 수',nf(f.sh)+'주',(f.sh<5e6?'주식 수가 적어 적은 돈으로도 크게 움직일 수 있어요. ':'')+(f.war?`워런트까지 다 행사되면 약 ${nf(f.sh+f.war)}주 (+${Math.round(f.war/f.sh*100)}%)`:''),f.sh<5e6?'r':'']);
  if(!rows.length)return '';
  return `<div class="dzb d1"><div class="dzh"><span class="dzl" style="color:var(--ink)">페니주 체크</span></div>
-  <div class="cg" style="margin:8px 0 4px">${rows.map(([a,b,c,cl])=>`<div><b>${esc(a)}</b><span class="v2 ${cl==='r'?'dn':''}">${esc(b)}</span><div class="mut">${esc(c)}</div></div>`).join('')}</div></div>`}
+  <div class="cg" style="margin:8px 0 4px">${rows.map(([a,b,c,cl])=>`<div><b>${esc(a)}</b><span class="v2 ${cl==='r'?'dn':cl==='g'?'up':''}">${esc(b)}</span><div class="mut">${esc(c)}</div></div>`).join('')}</div></div>`}
 function pdBlock(f){if(!f.pdn)return '';
  return `<div class="dzb d${f.pdn>=2?3:2}"><div class="dzh"><span class="dzl">급등 후 급락 이력</span><span class="mut">최근 1년 ${f.pdn}번${f.pdo?` · 그중 ${f.pdo}번은 급등 무렵 증자 서류`:''}</span></div>
   <div class="scroll"><table class="tt" style="margin-top:8px"><tr><th>급등</th><th>고점</th><th>급락</th><th>증자 서류</th></tr>${f.pde.slice().reverse().map(e=>`<tr><td>${esc(md(e.s))}→${esc(md(e.p))} <b class="up">+${e.up}%</b></td><td>${px(e.pk)}</td><td>~${esc(md(e.t))} <b class="dn">${e.dn}%</b></td><td>${e.off?esc(md(e.off)):'<span class="mut">없음</span>'}</td></tr>`).join('')}</table></div>
