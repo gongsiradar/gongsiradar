@@ -3044,16 +3044,22 @@ function table(){
  $('pg').innerHTML=pages>1?`<button class="chip" data-p="-1" ${page?'':'disabled'}>이전</button><span class="mut">${page+1} / ${pages}</span><button class="chip" data-p="1" ${page<pages-1?'':'disabled'}>다음</button>`:'';
  document.querySelectorAll('th').forEach(th=>th.dataset.s===sk?th.setAttribute('aria-sort',sd>0?'ascending':'descending'):th.removeAttribute('aria-sort'));
 }
+const FC={dil:['유상증자·희석',['증자','전환증권','발행 가능 주식','미등록 주식','선반 등록','사모','주주 매도','증권 설명서','신주 발행']],
+ lst:['상장 유지·상폐',['상장','나스닥','SEC 등록','SEC 보고','보고서 지연','파산']],rs:['주식병합',['주식병합']],bio:['임상·FDA',['임상','FDA','IND']],
+ deal:['계약·제휴',['수주','제휴','인수합병','계약']],mtg:['주주총회',['주총','안건']],fin:['재무 위험',['계속기업','채무','재무제표','자산 손상']]};
+let fc='';
+const inFC=i=>{if(!fc)return true;const L=[...(i.lb||[]),i.w||''].join('|');return FC[fc][1].some(w=>L.includes(w))};
 function feed(){
- $('ff').innerHTML=[['','전체'],['neg','악재'],['pos','호재'],...(PRO?[['strong','강한 것만']]:[]),['mix','혼재']].map(([k,l])=>`<button class="chip" data-s="${k}" aria-pressed="${ff===k}">${l}</button>`).join('');
- const r=D.items.filter(i=>i.sm&&i.s&&(!ff||(ff==='strong'?Math.abs(i.p)===3:i.s===ff))).slice(0,50);
+ $('ff').innerHTML=[['','전체'],['neg','악재'],['pos','호재'],...(PRO?[['strong','강한 것만']]:[]),['mix','혼재']].map(([k,l])=>`<button class="chip" data-s="${k}" aria-pressed="${ff===k}">${l}</button>`).join('')
+  +'<span style="width:100%;height:0"></span>'+Object.entries(FC).map(([k,[l]])=>`<button class="chip" data-c="${k}" aria-pressed="${fc===k}">${l}</button>`).join('');
+ const r=D.items.filter(i=>i.sm&&i.s&&(!ff||(ff==='strong'?Math.abs(i.p)===3:i.s===ff))&&inFC(i)).slice(0,80);
  $('feed').innerHTML=r.length?r.map(i=>item(i,true)).join(''):'<li class="mut">해당하는 공시가 없어요.</li>';
 }
 $('figs').addEventListener('click',e=>{const b=e.target.closest('[data-f]');if(b){fig=fig===b.dataset.f?'':b.dataset.f;page=0;head();table()}});
 $('q').addEventListener('input',e=>{q=e.target.value;page=0;table()});
 $('mode').addEventListener('click',e=>{const b=e.target.closest('[data-m]');if(b){mode=b.dataset.m;if(!cols().includes(sk)){sk='cap';sd=1}open=null;table()}});
 $('fn').addEventListener('click',e=>{onlyN=!onlyN;e.currentTarget.setAttribute('aria-pressed',onlyN);page=0;table()});
-$('ff').addEventListener('click',e=>{const b=e.target.closest('[data-s]');if(b){ff=b.dataset.s;feed()}});
+$('ff').addEventListener('click',e=>{const b=e.target.closest('[data-s]');if(b){ff=b.dataset.s;feed()}const c=e.target.closest('[data-c]');if(c){fc=fc===c.dataset.c?'':c.dataset.c;feed()}});
 document.querySelector('thead').addEventListener('click',e=>{const th=e.target.closest('th');if(!th)return;const k=th.dataset.s;if(k===sk)sd=-sd;else{sk=k;sd=['k','cap','sg','per','pbr','psr','tpx'].includes(k)?1:-1}page=0;table()});
 $('pg').addEventListener('click',e=>{const b=e.target.closest('[data-p]');if(b){page+=+b.dataset.p;table();scrollTo({top:$('tb').getBoundingClientRect().top+scrollY-120})}});
 const tog=e=>{const tr=e.target.closest('tr.r');if(!tr||e.target.closest('a'))return;open=open===tr.dataset.c?null:tr.dataset.c;table()};
@@ -3325,7 +3331,7 @@ function card(f,v){
    <div><b>호재·악재</b><span class="v2">${f.nf?`악재 ${f.neg||0} · 호재 ${f.pos||0}`:'공시 없음'}</span><div class="mut">최근 ${D.days}일</div></div>
   </div>
   <div class="sec"><h2>최근 공시</h2>${fl?`<ul class="fl">${fl}</ul>`:`<p class="mut">최근 ${D.days}일 동안 공시가 없어요.</p>`}
-  <p class="mut"><a href="https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=${esc(f.cik)}" target="_blank" rel="noopener">SEC 공시 전체 보기</a></p></div></div>`;
+  <p class="mut"><a href="https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=${esc(f.cik)}" target="_blank" rel="noopener">SEC 공시 전체 보기</a> · <a href="https://www.nasdaq.com/market-activity/stocks/${esc(f.k.toLowerCase())}" target="_blank" rel="noopener">nasdaq.com</a> · <a href="https://www.tradingview.com/symbols/NASDAQ-${esc(f.k)}/" target="_blank" rel="noopener">트레이딩뷰 차트</a> · <a href="https://finviz.com/quote.ashx?t=${esc(f.k)}" target="_blank" rel="noopener">Finviz</a></p></div></div>`;
 }
 const go=v=>{const f=find(v);location.hash=f?'s-'+f.k:'search';if(!f)card(null,v)};
 $('ss').addEventListener('submit',e=>{e.preventDefault();go($('sq').value)});
