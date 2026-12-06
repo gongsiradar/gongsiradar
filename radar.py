@@ -1990,7 +1990,7 @@ function home(){
  const dz=F.filter(f=>f.dl>=2).sort((a,b)=>b.dz-a.dz||(b.tchg??-999)-(a.tchg??-999)).slice(0,6);
  const st=D.items.filter(i=>i.p!=null&&Math.abs(i.p)>=2&&i.sm).slice(0,6);
  const box=(t,list,empty)=>`<div class="sec"><h2>${t}</h2><ol>${list||`<li class="mut">${empty}</li>`}</ol></div>`;
- const vt=D.open?'본장 · 지금까지':'본장 · 마지막 거래일';
+ const vt=D.open?'장중 지금까지':'마지막 거래일';
  $('hl').innerHTML=box('오늘 많이 움직인 종목',mv.map(f=>li(f,chg(f)+`<small>${esc(f.tlab||'')}</small>`)).join(''),'주가 데이터가 없어요.')
   +box(`거래량 많은 종목 <small class="mut">${vt}</small>`,vo.map(f=>li(f,`<b>${nf(f.tv)}주</b><small>${f.rv?`평소의 ${f.rv>=10?Math.round(f.rv):f.rv}배 · `:''}${chg(f)||''}</small>`)).join(''),'거래량 데이터가 없어요.')
   +box('위험 주식 <small class="mut">악재·공매도</small>',rk.map(f=>li(f,`${bad(f)?'<span class="pb p1">악재</span>':''}${shorty(f)?'<span class="pb p1">공매도 많음</span>':''}<small>${f.sipct!=null?'공매도 잔고 '+f.sipct.toFixed(0)+'%':''}</small>`)).join(''),'해당 종목이 없어요.')
@@ -2032,7 +2032,7 @@ function card(f,v){
    <div><b>PBR</b><span class="v2">${x2(f.pbr,'배')||f.pbrx||'–'}</span><div class="mut">${f.eq!=null?'자본 '+(f.eq<0?'-':'')+usd(Math.abs(f.eq))+' · '+ym(f.eqd):'데이터 없음'}</div></div>
    <div><b>PSR</b><span class="v2">${x2(f.psr,'배')||'–'}</span><div class="mut">${f.rev!=null?'매출 '+usd(f.rev)+' · '+ym(f.revd):'데이터 없음'}</div></div>
    <div><b>ROE</b><span class="v2">${f.roe!=null?f.roe.toFixed(1)+'%':'–'}</span><div class="mut">최근 연간 순이익 ÷ 자본</div></div>
-   <div><b>거래량 (본장)</b><span class="v2">${f.tv?nf(f.tv)+'주':'–'}</span><div class="mut">${f.tvl?'거래대금 '+usd(f.tvl):''}${f.rv?' · 평소의 '+f.rv+'배':''}</div></div>
+   <div><b>거래량</b><span class="v2">${f.tv?nf(f.tv)+'주':'–'}</span><div class="mut">${f.tvl?'거래대금 '+usd(f.tvl):''}${f.rv?' · 평소의 '+f.rv+'배':''}</div></div>
    <div><b>시총</b><span class="v2">${usd(f.cap)}</span><div class="mut">${f.src==='cap'?'오늘':'유통시총 '+ym(f.cd)}</div></div>
    <div><b>현금</b><span class="v2">${usd(f.cash)}</span><div class="mut">${f.cashp!=null?`시총의 ${Math.round(f.cashp)}% · `:''}${f.cashd?ym(f.cashd):'데이터 없음'}</div></div>
    <div><b>워런트</b><span class="v2">${f.warp!=null?Math.round(f.warp)+'%':'–'}</span><div class="mut">${f.warp!=null?nf(f.war)+'주 · '+ym(f.ward):'신고 데이터 없음'}${f.nw?` · 최근 공시 +${nf(f.nw)}주`:''}</div></div>
