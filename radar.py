@@ -2675,12 +2675,27 @@ def add_ko(firms):
             f.pop("ko", None)
 
 
+def compact(x):
+    """사이트 파일을 가볍게: 소수는 유효숫자 5자리(1000 이상은 정수)로 줄여요."""
+    if isinstance(x, float):
+        if x != x or x in (float("inf"), float("-inf")):
+            return None
+        if abs(x) >= 1000:
+            return round(x)
+        return float(f"{x:.5g}")
+    if isinstance(x, dict):
+        return {k: compact(v) for k, v in x.items()}
+    if isinstance(x, list):
+        return [compact(v) for v in x]
+    return x
+
+
 def write_site(data, out):
     folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), out)
     os.makedirs(folder, exist_ok=True)
     data["push"] = {"app": PUSH_APP, "max": PUSH_WATCH} if PUSH_APP else None
     pwa(folder)
-    js = json.dumps(data, ensure_ascii=False)
+    js = json.dumps(compact(data), ensure_ascii=False, separators=(",", ":"))
     with open(os.path.join(folder, "data.json"), "w", encoding="utf-8") as f:
         f.write(js)  # 30분 갱신 때 이 파일을 불러와서 가격·매집 신호만 바꿔요
     path = os.path.join(folder, "index.html")
