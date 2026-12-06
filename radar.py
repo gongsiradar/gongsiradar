@@ -3645,7 +3645,7 @@ const TERMS=[
  ['급등 후 급락 이력','3거래일 안에 +50% 넘게 오른 뒤 10거래일 안에 고점보다 50% 넘게 떨어진 구간이에요. 흔히 \'설거지\'라고 부르는 모양이에요. 고점 무렵 증자 서류가 있었는지도 같이 보여줘요.'],
  ['나스닥 지정','나스닥이 붙이는 상태 표시예요. 보고서 지연, 상장요건 미달 같은 문제가 있으면 표시돼요.'],
 ];
-const shorty=f=>f.pl===3||(f.sipct!=null&&f.sipct>=T.si)?1:0;
+const shorty=f=>f.pl===3||(f.sipct!=null&&f.sipct>=T.si)||(f.sho&&f.sho.n>=5)?1:0;
 const pumpy=f=>f.pdn>=2?1:0;
 const dly=f=>delistHi(f)?1:0;
 function accPage(){
