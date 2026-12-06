@@ -2533,6 +2533,15 @@ def track(data, mode):
         for f in data["firms"]:
             if f.get("dl", 0) >= 2 and f["k"] not in recent_dz and f.get("tpx"):
                 ev[f"dz:{f['k']}:{today}"] = {"k": f["k"], "t": "dz", "ts": ts, "d": today, "px": f["tpx"]}
+        recent = lambda t, days: {e["k"] for e in ev.values() if e["t"] == t and e["d"] >= (now - timedelta(days=days)).strftime("%Y-%m-%d")}
+        rib, rsho = recent("ib", 30), recent("sho", 30)
+        for f in data["firms"]:
+            if not f.get("tpx"):
+                continue
+            if (f.get("itr") or {}).get("b") and f["k"] not in rib:  # 내부자 장내 매수가 새로 보이면
+                ev[f"ib:{f['k']}:{today}"] = {"k": f["k"], "t": "ib", "ts": ts, "d": today, "px": f["tpx"], "lab": usd_s(f["itr"]["bv"])}
+            if (f.get("sho") or {}).get("n") == 1 and f["k"] not in rsho:  # Reg SHO 목록에 새로 올라오면
+                ev[f"sho:{f['k']}:{today}"] = {"k": f["k"], "t": "sho", "ts": ts, "d": today, "px": f["tpx"]}
     day = session_day()
     for f in data["firms"]:
         if f.get("al", 0) >= 2 and f.get("accd") == day and f.get("tpx") and f"acc:{day}:{f['k']}" not in ev:
@@ -2589,9 +2598,13 @@ def track(data, mode):
     print(f"    성적표: 기록 {len(h['ev'])}건 (" + ", ".join(f"{k} {v['n']}" for k, v in s["by"].items()) + ")")
 
 
+def usd_s(v):
+    return f"${v / 1e6:.1f}M" if v >= 1e6 else f"${v / 1e3:.0f}K" if v >= 1e3 else f"${v:.0f}"
+
+
 def score_summary(h):
     by = {}
-    for t in ("neg", "pos", "dz", "acc"):
+    for t in ("neg", "pos", "dz", "acc", "ib", "sho"):
         es = [e for e in h["ev"].values() if e["t"] == t]
         row = {"n": len(es)}
         for key, _ in CHECKS:
@@ -3397,7 +3410,7 @@ function spark(f){const v=f.sp;if(!v||v.length<3)return '';
  return `<div class="spark"><div class="lab"><span>최근 ${v.length}거래일 종가 ${f.rsr?`<span title="주식병합 ${f.rsr}:1 반영">(병합 후 기준)</span>`:''}</span><span class="${up?'up':'dn'}" style="font-weight:800">${ch>=0?'+':''}${ch.toFixed(1)}%</span></div>
   <svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" role="img" aria-label="최근 종가 흐름"><polyline points="${pts}" fill="none" stroke="${col}" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>
   <div class="lab"><span>${esc(md(f.spd&&f.spd[0]))} · 최저 ${px(lo)}</span><span>최고 ${px(hi)} · ${esc(md(f.spd&&f.spd[1]))}</span></div></div>`}
-const SCN={neg:['악재 공시','떨어지면 맞은 쪽'],pos:['호재 공시','오르면 맞은 쪽'],dz:['유상증자 위험 높음','증자 서류가 나오면 맞은 쪽'],acc:['매집 신호 (베타)','오르면 맞은 쪽']};
+const SCN={neg:['악재 공시','떨어지면 맞은 쪽'],pos:['호재 공시','오르면 맞은 쪽'],dz:['유상증자 위험 높음','증자 서류가 나오면 맞은 쪽'],acc:['매집 신호 (베타)','오르면 맞은 쪽'],ib:['내부자 장내 매수','오르면 맞은 쪽'],sho:['Reg SHO 새로 지정','참고용']};
 const pc=v=>v==null?'<span class="mut">–</span>':`<span class="${v>=0?'up':'dn'}">${v>=0?'+':''}${v.toFixed(1)}%</span>`;
 const CALT={rs:'주식병합 시행',pdufa:'FDA 심사 결과 예정일',ph:'임상 결과 발표',phs:'임상 시작',earn:'실적 발표',due:'정기보고서 마감',mtg:'주주총회',cat:'결과 발표 예정',catq:'결과 발표 예상',ctg:'임상 종료 예정'};
 const today=(()=>{const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`})();
