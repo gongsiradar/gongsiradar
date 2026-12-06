@@ -1032,17 +1032,25 @@ def one_trades(ticker, start="09:30"):
 
 
 def accumulation(trades):
-    """큰 정수 체결이 반복되고 대부분 올라가는(또는 같은) 가격에 체결됐는지 봐요."""
-    big, prev, last_tick = [], None, 0
+    """매집 신호 두 가지:
+    ① 1만 주 이상이면서 천 주 단위로 딱 떨어지는 큰 체결이 반복되고 대부분 올라가는(또는 같은) 가격에 체결됨
+    ② 1만 주 이상 체결이 똑같은 수량(예: 13,245주)으로 2번 이상 반복됨 (단위 상관없이)"""
+    from collections import Counter
+    big, prev, last_tick, allbig = [], None, 0, []
     for t, p, v in trades:
         if prev is not None and p != prev:
             last_tick = 1 if p > prev else -1
         prev = p
-        if v >= ACC_MIN and v % ACC_ROUND == 0:
-            big.append((t, p, v, last_tick))
+        if v >= ACC_MIN:
+            allbig.append((t, p, v, last_tick))
+            if v % ACC_ROUND == 0:
+                big.append((t, p, v, last_tick))
+    same = Counter(b[2] for b in allbig)
+    ssize, srep = same.most_common(1)[0] if same else (0, 0)
+    if srep >= 2:  # 같은 수량 반복 체결도 신호에 넣어요
+        big = sorted(set(big) | {b for b in allbig if same[b[2]] >= 2}, key=lambda b: b[0])
     if not big:
         return None
-    from collections import Counter
     up = sum(1 for b in big if b[3] >= 0) / len(big)
     size, rep = Counter(b[2] for b in big).most_common(1)[0]
     lvl = 0
@@ -1050,8 +1058,11 @@ def accumulation(trades):
         lvl = 3 if (len(big) >= 6 or rep >= 3) else 2
     elif len(big) >= 2:
         lvl = 1
+    if srep >= 2:  # 1만 주 이상 같은 수량 2번 → 매집 신호, 3번 이상 → 강한 매집 신호
+        lvl = max(lvl, 3 if srep >= 3 else 2)
     return {"lvl": lvl, "n": len(big), "sum": sum(b[2] for b in big), "up": round(up * 100),
-            "rep": [size, rep], "ex": [[b[0], b[1], b[2]] for b in big[-6:]], "all": len(trades)}
+            "rep": [size, rep], "same": [ssize, srep] if srep >= 2 else None,
+            "ex": [[b[0], b[1], b[2]] for b in big[-6:]], "all": len(trades)}
 
 
 def session_day():
@@ -2431,7 +2442,8 @@ def push_events(data, base, kind):
         for f in new:
             a = f["acc"]
             n += push_send(f"{f['k']} {f.get('ko') or f['n']} · {AL[f['al']]}",
-                           f"한국 시간 {kst_hm(a['w'])}부터 30분 동안 1만 주 이상 딱 떨어지는 체결 {a['n']}건 (참고용 베타 신호)",
+                           f"한국 시간 {kst_hm(a['w'])}부터 30분 동안 1만 주 이상 큰 체결 {a['n']}건"
+                           + (f" · {a['same'][0]:,}주가 {a['same'][1]}번 반복" if a.get("same") else "") + " (참고용 베타 신호)",
                            watchers(f["k"]), f"{url}#s-{f['k']}")
         if new:
             body = " · ".join(f"{f['k']} {AL[f['al']]}" for f in new[:8]) + (f" 외 {len(new) - 8}곳" if len(new) > 8 else "")
@@ -3226,7 +3238,7 @@ footer{background:var(--ink);color:var(--bg)}footer p{margin:0 0 8px;font-size:1
 </section>
 <section data-v="acc" hidden>
  <h1>매집 신호 <span class="mut" style="font-size:16px">베타</span></h1>
- <p class="lead">미국 장중 30분마다, 1만 주 이상이면서 천 주 단위로 딱 떨어지는 큰 체결이 반복된 종목이에요. 칸은 한국 시간 30분 단위이고, 초록이 진할수록 신호가 강해요. 누가 샀는지는 알 수 없고 매수 권유가 아니에요.</p>
+ <p class="lead">미국 장중 30분마다, 1만 주 이상이면서 천 주 단위로 딱 떨어지는 큰 체결이 반복되거나, 1만 주 이상 체결이 똑같은 수량(예: 13,245주)으로 2번 이상 반복된 종목이에요. 칸은 한국 시간 30분 단위이고, 초록이 진할수록 신호가 강해요. 누가 샀는지는 알 수 없고 매수 권유가 아니에요.</p>
  <ul class="wl" id="accl"></ul>
 </section>
 <section data-v="alert" hidden>
@@ -3241,7 +3253,7 @@ footer{background:var(--ink);color:var(--bg)}footer p{margin:0 0 8px;font-size:1
  <p class="mut" style="margin:12px 0 0;font-size:13px">Pro도 투자 권유나 종목 추천이 아니에요. 공시 정보를 더 빨리 정리해 알려주는 서비스예요.</p></div>
 </div></div></section>
 <div class="sec" style="margin-top:32px" id="how"><h2>숫자 읽는 법</h2>
-<p class="mut" style="margin:0 0 6px"><b>매집 신호 (베타)</b>는 미국 장중 30분마다, 오늘 많이 움직인 상위 200개 종목의 지난 30분 체결(nasdaq.com, 나스닥 거래소 체결만)을 확인해요. 1만 주 이상이면서 천 주 단위로 딱 떨어지는 큰 체결이 3번 이상이고 3분의 2 이상이 직전 체결가보다 같거나 높은 가격이면 "매집 신호", 6번 이상이거나 같은 크기가 3번 이상 반복되면 "강한 매집 신호"예요. 종목 카드에서 오늘의 30분 칸별 기록을 볼 수 있어요. 누가 샀는지는 알 수 없고, 다른 거래소·장외 체결은 빠져 있으며, GitHub 자동 실행이 몇 분~수십 분 늦게 돌 수 있어요.</p>
+<p class="mut" style="margin:0 0 6px"><b>매집 신호 (베타)</b>는 미국 장중 30분마다, 오늘 많이 움직인 상위 200개 종목의 지난 30분 체결(nasdaq.com, 나스닥 거래소 체결만)을 확인해요. 1만 주 이상이면서 천 주 단위로 딱 떨어지는 큰 체결이 3번 이상이고 3분의 2 이상이 직전 체결가보다 같거나 높은 가격이면 "매집 신호", 6번 이상이거나 같은 크기가 3번 이상 반복되면 "강한 매집 신호"예요. 또 1만 주 이상 체결이 단위와 상관없이 똑같은 수량으로 2번 반복되면 "매집 신호", 3번 이상이면 "강한 매집 신호"로 봐요(예: 13,245주가 두 번). 종목 카드에서 오늘의 30분 칸별 기록을 볼 수 있어요. 누가 샀는지는 알 수 없고, 다른 거래소·장외 체결은 빠져 있으며, GitHub 자동 실행이 몇 분~수십 분 늦게 돌 수 있어요.</p>
 <p class="mut" style="margin:0 0 6px"><b>유상증자 위험 높음</b>은 소형주에서 가장 흔한 주가 하락 원인인 유상증자(새 주식 발행) 쪽 근거가 여럿 겹친 종목에만 붙어요. 현금이 지금 쓰는 속도로 몇 개월치 남았는지와 보유 현금이 시총에 비해 얼마나 적은지, 선반 등록(S-3·F-3, 3년 안)이나 새 증자 등록(S-1·F-1, 6개월 안)이 있는지, 최근 6개월에 실제로 주식을 판 설명서(424B5)가 있는지와 최근 1년에 회사가 직접 주식을 판 횟수, 워런트가 많고 주가가 행사가보다 높은지, 최근 공시에 증자가 있는지를 함께 봐요. 주가 급등(오늘 +30% 이상 또는 최근 20거래일 +50% 이상)은 따로 "급등 중"으로 보여줘요. 관심 종목이 장중 +30% 넘게 오르는데 유상증자 위험 높음이면 알림을 보내요. 증자 예고가 아니라 공개 자료에 있는 근거를 모은 것이에요.</p>
 <p class="mut" style="margin:0 0 6px"><b>공시 신호</b>는 8-K·6-K 본문과 보도자료에서 "주식병합", "증자", "상장요건 미달·회복", "FDA 승인", "수주" 같은 표현을 찾아 만든 자동 요약이에요. <b>호재·악재</b>는 내용의 종류에 규모를 더해 정해요. 무료 화면은 호재·악재·중립으로, Pro는 7단계 강도와 근거로 보여줘요. 조달 금액이 시총의 몇 %인지, 주식 수가 얼마나 늘 수 있는지, 계약·자사주 매입 금액이 시총의 몇 %인지를 따지고, 공시마다 강도 근거를 적어 둬요. 호재·악재는 그런 내용이 보통 기존 주주에게 어떤 의미인지를 뜻하고, 주가 방향 예측이 아니에요. 보도자료 끝의 면책 문구는 읽지 않지만, 문장을 잘못 읽을 수 있으니 원문을 꼭 확인하세요.</p>
 <p class="mut" style="margin:0 0 6px"><b>오늘 변동</b>은 미국 장중에 갱신되면 그 시각 가격의 등락률이고, 장 마감 뒤나 주말에는 마지막 거래일 본장 종가 기준 등락률이에요. 일중 변동폭은 그날 최고가와 최저가 차이를 전날 종가로 나눈 값이에요. 장중 가격은 몇 분 늦을 수 있어요.</p>
@@ -3634,7 +3646,7 @@ const TERMS=[
  ['공매도 잔고','빌려서 판 뒤 아직 갚지 않은 주식 수예요. 한 달에 두 번 발표돼요.'],
  ['공매도 거래 비율','그날 거래 중 공매도 주문의 비율이에요. 시장 조성 거래도 섞여 있어 높게 나오는 편이에요.'],
  ['다 갚는 데 걸리는 일수','공매도 잔고 ÷ 하루 평균 거래량. 길수록 공매도가 한꺼번에 되사기(숏 스퀴즈) 어려워요.'],
- ['매집 신호 (베타)','1만 주 이상이면서 천 주 단위로 딱 떨어지는 큰 체결이 30분 안에 반복된 것을 표시해요. 누가 샀는지는 알 수 없어요.'],
+ ['매집 신호 (베타)','1만 주 이상이면서 천 주 단위로 딱 떨어지는 큰 체결이 30분 안에 반복되거나, 1만 주 이상 체결이 똑같은 수량(예: 13,245주)으로 2번 이상 반복된 것을 표시해요. 누가 샀는지는 알 수 없어요.'],
  ['프리마켓 · 애프터마켓','미국 정규장(한국 시간 밤 11시 30분~새벽 6시, 서머타임엔 1시간 빠름) 앞뒤의 거래 시간이에요.'],
  ['$1 미만 연속','나스닥은 종가가 30거래일 연속 $1 미만이면 상장요건 미달 통지를 보내요. 보통 180일 안에 10거래일 연속 $1 이상으로 회복해야 하고, 못 하면 주식병합이나 상장폐지로 이어져요. $0.10 이하가 10거래일 연속이면 바로 상장폐지 결정 대상이에요.'],
  ['Form 144','회사 임원이나 대주주가 주식을 팔 계획이라고 내는 신고예요. 실제로 판 건 Form 4로 알려요.'],
@@ -3660,7 +3672,7 @@ function card(f,v){
  const ws=f.accw||[];
  const tl=ws.length?`<div style="margin:8px 0 4px">${ws.map(w=>`<span class="wch w${w.lvl}" title="큰 체결 ${w.n}건">${kt(w.w)}</span>`).join('')}</div>`:'';
  const accb=a?`<div class="accb${a.lvl>=2?'':' none'}"><b>${a.lvl>=2?AL[a.lvl]:'큰 정수 체결 '+a.n+'건 (매집 신호 기준 미만)'} · ${esc(wl(a.w))} <span class="mut">(베타)</span></b>
-  <div class="mut">한국 시간 · 1만 주 이상 천 주 단위 체결 ${a.n}건 · 합계 ${a.sum.toLocaleString()}주 · 직전보다 같거나 높은 가격 ${a.up}% · 같은 크기 ${a.rep[0].toLocaleString()}주 ${a.rep[1]}번 · 그 30분 체결 ${a.all}건 중</div>
+  <div class="mut">한국 시간 · 1만 주 이상 큰 체결 ${a.n}건 · 합계 ${a.sum.toLocaleString()}주 · 직전보다 같거나 높은 가격 ${a.up}% · 같은 크기 ${a.rep[0].toLocaleString()}주 ${a.rep[1]}번${a.same?` · <b>똑같은 수량 ${a.same[0].toLocaleString()}주 ${a.same[1]}번 반복</b>`:''} · 그 30분 체결 ${a.all}건 중</div>
   ${tl}<div class="mut" style="font-size:12px">칸 색: 초록 진함 = 강한 매집 신호, 초록 테두리 = 매집 신호, 회색 = 큰 체결 적음, 흰색 = 없음 · 오늘 신호 ${f.alday||0}칸</div>
   <table class="tt"><tr><th>시각</th><th>가격</th><th>주수</th></tr>${a.ex.map(x=>`<tr><td>${kt(x[0])}${String(x[0]).length>5?String(x[0]).slice(5):''}</td><td>${px(x[1])}</td><td>${x[2].toLocaleString()}</td></tr>`).join('')}</table></div>`
   :`<div class="accb none"><b>매집 신호 없음 <span class="mut">(베타)</span></b>${tl}<div class="mut">${ws.length?'확인한 30분 칸에서 큰 정수 체결을 찾지 못했어요.':f.tabs!=null?'오늘 많이 움직인 상위 200개에 들지 않아 확인하지 않았거나, 체결 기록을 받지 못했어요.':'주가 데이터가 없어 확인하지 않았어요.'}</div></div>`;
