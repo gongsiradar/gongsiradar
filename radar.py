@@ -38,7 +38,7 @@ PUSH_APP = os.environ.get("ONESIGNAL_APP_ID", "").strip()
 PUSH_KEY = os.environ.get("ONESIGNAL_KEY", "").strip()
 PUSH_WATCH = 5             # 관심 종목 최대 개수 (OneSignal 무료 요금제는 사람마다 이름표 6개까지라 5개 + 설정 1개)
 PUSH_MIN = 2               # 관심 종목 알림: 호재·악재 강도 ±2(호재·악재) 이상
-PUSH_ALL = 3               # '강한 공시 모아 받기' 알림: ±3(강한 호재·강한 악재)만
+PUSH_ALL = 2               # '주요 호재·악재 모아 받기' 알림: ±2 이상 (약한 호재·악재 ±1은 빼요)
 # 관심 종목 알림을 보낼 공시 종류. 공시에 붙은 이름표가 하나라도 여기 있고 강도가 PUSH_MIN 이상이면 보내요.
 # 주식병합, 구조조정·감원, 자산 손상, 내부통제 취약, 임원 사임은 일부러 뺐어요.
 PUSH_NEG = {
