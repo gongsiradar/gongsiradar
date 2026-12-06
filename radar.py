@@ -1419,6 +1419,12 @@ def classify(form, items):
     return (-1, "")
 
 
+def iso_day(d):
+    """'20261204'이나 '2026-12-04'를 '2026-12-04'로"""
+    d = str(d).replace("-", "")
+    return f"{d[:4]}-{d[4:6]}-{d[6:8]}" if len(d) == 8 and d.isdigit() else str(d)
+
+
 def add_item(firms, f, meta, texts):
     """공시 1건을 분석해 행(row)을 만들고, 그 회사의 합계(공시 수·악재·호재·최악·최고 등)를 더해요. 대상이 아니면 None"""
     firm = firms.get(f["cik"])
@@ -1434,7 +1440,7 @@ def add_item(firms, f, meta, texts):
     evs = []
     if acc in texts:
         sc, sent, sm, labels, nw, extra = analyze(f["form"], l, texts[acc], it)
-        evs = [dict(e, d=e.get("d") or f["date"]) for e in extra.get("ev", [])]
+        evs = [dict(e, d=e.get("d") or iso_day(f["date"])) for e in extra.get("ev", [])]
         if not w and labels:  # 6-K처럼 서류 이름만으론 모르는 공시는 본문에서 찾은 이름표를 붙여요
             w, l = labels[0], (2 if sc < 0 else 1)
         mag, pw = magnitude(firm, extra, nw)
@@ -1785,7 +1791,9 @@ def track(data, mode):
     cal = h.setdefault("cal", {})  # 일정: 주식병합 시행일·FDA 심사 예정일·임상 발표 (공시 7일이 지나도 남겨요)
     for i in data["items"]:
         for e in i.get("ev") or []:
-            cal[f"{i['a']}:{e['t']}"] = {"k": i["k"], "t": e["t"], "d": e["d"], "x": e.get("x", ""), "fd": i["d"], "a": i["a"]}
+            cal[f"{i['a']}:{e['t']}"] = {"k": i["k"], "t": e["t"], "d": iso_day(e["d"]), "x": e.get("x", ""), "fd": i["d"], "a": i["a"]}
+    for e in cal.values():  # 예전에 날짜를 '20261204' 꼴로 저장한 기록도 고쳐요
+        e["d"] = iso_day(e["d"])
     old = (now - timedelta(days=30)).strftime("%Y-%m-%d")
     h["cal"] = {k: e for k, e in cal.items() if e["d"] >= old}
     extra = list(data.get("earn") or [])  # 실적 발표 예정 (전체 갱신 때 새로 받아요)
