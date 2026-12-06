@@ -660,6 +660,9 @@ def pump_dumps(ticker):
             info[key], info[key + "s"] = n, iso(pts[-n][0])
     if splits:
         info["rsy"] = [{"d": iso(d), "r": r} for d, r in splits]
+    hi = max(range(len(pts)), key=lambda k: pts[k][1])
+    lo = min(range(len(pts)), key=lambda k: pts[k][1])
+    info["w52"] = {"h": float(f"{pts[hi][1]:.4g}"), "hd": iso(pts[hi][0]), "l": float(f"{pts[lo][1]:.4g}"), "ld": iso(pts[lo][0])}
     BELOW[ticker] = info
     eps, i = [], PD_DAYS_UP
     while i < len(pts):
@@ -788,6 +791,9 @@ def pump_history(firms):
                 f.pop(k2, None)
             if n:
                 f[key], f[key + "s"] = n, start
+        f.pop("w52", None)
+        if c.get("w52"):
+            f["w52"] = c["w52"]
         f.pop("rsy", None)
         rs = {x["d"]: x for x in (c.get("rsy") or [])}  # 가격 기록에서 찾은 병합 + nasdaq 분할 캘린더
         for x in spl.get(f["k"], []):
@@ -3222,6 +3228,9 @@ function pennyBlock(f){const I=f.ins||{},rows=[];
  if(T&&T.s)rows.push(['내부자 장내 매도 (30일)',`${nf(T.s)}주 · ${usd(T.sv)}`,`${T.ns}명이 팔았어요. `+T.top.filter(r=>r.s).map(r=>`${r.who}${r.role?' ('+r.role+')':''}`).join(', '),'r']);
  if(I['4']&&!(T&&(T.b||T.s)))rows.push(['내부자 거래 신고 (Form 4)',`최근 30일 ${I['4']}건`,'장내 매수·매도는 없고 주식 보상·옵션 행사 같은 신고예요','']);
  if(I['13d']||I['13g'])rows.push(['5% 이상 대주주 신고',`최근 90일 ${[I['13d']?'13D '+I['13d']+'건':'',I['13g']?'13G '+I['13g']+'건':''].filter(Boolean).join(' · ')}`,I['13d']?'13D는 경영에 관여할 수 있는 지분 신고예요':'13G는 단순 투자 목적 지분 신고예요','']);
+ if(f.w52&&f.tpx){const W=f.w52;rows.push(['52주 범위 (종가)',`${px(W.l)} ~ ${px(W.h)}`,(()=>{const a=Math.round((f.tpx/W.h-1)*100),b=Math.round((f.tpx/W.l-1)*100);return `지금 주가는 최고(${fdi(W.hd)}) 대비 ${a>=0?'+':''}${a}%, 최저(${fdi(W.ld)}) 대비 ${b>=0?'+':''}${b}%`})(),''])}
+ if(f.offd&&f.offd.length){const od=f.offd.slice().reverse();rows.push(['최근 1년 증자 서류',`${od.length}건`,od.slice(0,6).map(fdi).join(' · ')+(od.length>6?' …':''),od.length>=3?'r':''])}
+ if(f.run!=null&&f.run>=0&&f.cashd){const e=new Date(f.cashd);e.setMonth(e.getMonth()+Math.round(f.run));const left=Math.round((e-new Date())/864e5/30.4);rows.push(['현금 소진 예상',`${e.getFullYear()}년 ${e.getMonth()+1}월쯤`,`${fdi(f.cashd)} 현금을 최근 영업현금흐름 속도로 쓰면${left<=0?' 이미 바닥났을 수 있어요 (그 사이 증자했을 가능성)':` 약 ${left}개월 남았어요`}`,left<=6?'r':''])}
  if(f.sh)rows.push(['발행주식 수',nf(f.sh)+'주',(f.sh<5e6?'주식 수가 적어 적은 돈으로도 크게 움직일 수 있어요. ':'')+(f.war?`워런트까지 다 행사되면 약 ${nf(f.sh+f.war)}주 (+${Math.round(f.war/f.sh*100)}%)`:''),f.sh<5e6?'r':'']);
  if(!rows.length)return '';
  return `<div class="dzb d1"><div class="dzh"><span class="dzl" style="color:var(--ink)">페니주 체크</span></div>
