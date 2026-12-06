@@ -532,8 +532,9 @@ PD_DOWN, PD_DAYS_DOWN = 0.5, 10  # 그 뒤 10거래일 안에 고점 대비 -50%
 PD_MAX = 250                     # 한 번에 새로 받을 1년치 주가 종목 수 (1주일마다 새로)
 
 
-def adjust_all(pts):
-    """1년치에는 주식병합이 여러 번 있을 수 있어서 반복해서 맞춰요. pts는 최신 날짜부터."""
+def adjust_all(pts, found=None):
+    """1년치에는 주식병합이 여러 번 있을 수 있어서 반복해서 맞춰요. pts는 최신 날짜부터.
+    found 목록을 주면 찾은 병합의 (병합 후 첫 거래일, 배수)를 담아요."""
     out, i, n = list(pts), 0, 0
     while i < len(out) - 1 and n < 6:
         new, old = out[i][1], out[i + 1][1]
@@ -543,6 +544,8 @@ def adjust_all(pts):
             if abs(x - r) / r <= (0.03 if r < 10 else 0.08):
                 out = out[:i + 1] + [(d, c * r, h * r, lo * r, v / r) for d, c, h, lo, v in out[i + 1:]]
                 n += 1
+                if found is not None:
+                    found.append((out[i][0], r))
         i += 1
     return out
 
@@ -561,15 +564,22 @@ def pump_dumps(ticker):
             pts.append((r.get("date", ""), c, _pf(r.get("high")) or c, _pf(r.get("low")) or c, 0))
     if len(pts) < 30:
         return None
-    pts = adjust_all(pts)[::-1]  # 오래된 날짜부터
-    b1 = 0  # 지금까지 $1 미만으로 끝난 날이 연속 며칠인지 (병합 후 기준)
-    for x in reversed(pts):
-        if x[1] < 1:
-            b1 += 1
-        else:
-            break
-    BELOW[ticker] = b1
+    splits = []
+    pts = adjust_all(pts, splits)[::-1]  # 오래된 날짜부터
     iso = lambda s: f"{s[6:10]}-{s[0:2]}-{s[3:5]}" if len(s) == 10 and s[2] == "/" else s
+    info = {}
+    for key, lim in (("b1", 1.0), ("b01", 0.1)):  # 지금까지 $1 미만(·$0.10 이하)으로 끝난 날이 연속 며칠인지, 언제부터인지
+        n = 0
+        for x in reversed(pts):
+            if (x[1] < lim) if key == "b1" else (x[1] <= lim):
+                n += 1
+            else:
+                break
+        if n:
+            info[key], info[key + "s"] = n, iso(pts[-n][0])
+    if splits:
+        info["rsy"] = [{"d": iso(d), "r": r} for d, r in splits]
+    BELOW[ticker] = info
     eps, i = [], PD_DAYS_UP
     while i < len(pts):
         base_j = min(range(i - PD_DAYS_UP, i), key=lambda j: pts[j][1])
@@ -589,22 +599,44 @@ def pump_dumps(ticker):
     return eps
 
 
-def below_streak(f, c):
-    """$1 미만 연속 거래일: 최근 21일 종가로 세고, 21일 내내 $1 미만이면 1년치 기록(주 1회)으로 이어 붙여요."""
+def _back_days(last, n):
+    """last(거래일)에서 거래일 n-1일 전 날짜 (주말만 빼고 셈, 휴장일은 무시)"""
+    d = last
+    k = n - 1
+    while k > 0:
+        d -= timedelta(days=1)
+        if d.weekday() < 5:
+            k -= 1
+    return d
+
+
+def below_streak(f, c, key="b1", lim=1.0):
+    """$1 미만(또는 $0.10 이하) 연속 거래일과 시작일: 최근 21일 종가로 세고,
+    21일 내내 그 아래면 1년치 기록(주 1회)으로 이어 붙여요. (일수, 'YYYY-MM-DD')"""
     sp = f.get("sp") or []
+    below = (lambda x: x < lim) if key == "b1" else (lambda x: x <= lim)
     n = 0
     for x in reversed(sp):
-        if x < 1:
+        if below(x):
             n += 1
         else:
             break
-    if sp and n == len(sp) and c.get("b1"):
+    if not n:
+        return 0, ""
+    try:
+        sd = (f.get("spd") or ["", ""])[1]
+        last = datetime.strptime(sd, "%m/%d/%Y").date() if "/" in sd else datetime.strptime(sd, "%Y-%m-%d").date()
+    except Exception:
+        last = datetime.now(KST).date()
+    start = str(_back_days(last, n))
+    if n == len(sp) and c.get(key) and c.get(key + "s"):
         try:
-            gap = (datetime.now(KST).date() - datetime.strptime(c["day"], "%Y-%m-%d").date()).days * 5 // 7
+            gap = (last - datetime.strptime(c["day"], "%Y-%m-%d").date()).days * 5 // 7
         except Exception:
             gap = 0
-        n = max(n, c["b1"] + gap)
-    return n
+        if c[key] + gap > n:
+            n, start = c[key] + max(gap, 0), c[key + "s"]
+    return n, start
 
 
 def pump_history(firms):
@@ -613,19 +645,26 @@ def pump_history(firms):
     h = load_hist()
     pd = h.setdefault("pd", {})
     today = datetime.now(KST).date()
-    old = lambda k: (today - datetime.strptime(pd.get(k, {}).get("day", "2000-01-01"), "%Y-%m-%d").date()).days >= 7
+    old = lambda k: ((today - datetime.strptime(pd.get(k, {}).get("day", "2000-01-01"), "%Y-%m-%d").date()).days >= 7
+                     or (pd[k].get("b1") and "b1s" not in pd[k]))  # 예전 기록(시작일 없음)은 다시 받아요
     todo = [f["k"] for f in firms.values() if old(f["k"])][:PD_MAX]
     with ThreadPoolExecutor(max_workers=PRICE_WORKERS) as pool:
         for k, eps in zip(todo, pool.map(pump_dumps, todo)):
             if eps is not None:
-                pd[k] = {"day": str(today), "ep": eps, "b1": BELOW.get(k, 0)}
+                pd[k] = dict({"day": str(today), "ep": eps}, **BELOW.get(k, {}))
     save_hist(h)
     n = 0
     for f in firms.values():
         c = pd.get(f["k"]) or {}
-        b1 = below_streak(f, c)
-        if b1:
-            f["b1"] = b1
+        for key, lim in (("b1", 1.0), ("b01", 0.1)):
+            n, start = below_streak(f, c, key, lim)
+            for k2 in (key, key + "s"):
+                f.pop(k2, None)
+            if n:
+                f[key], f[key + "s"] = n, start
+        f.pop("rsy", None)
+        if c.get("rsy"):
+            f["rsy"] = c["rsy"]
         eps = c.get("ep")
         for k in ("pde", "pdn", "pdo"):
             f.pop(k, None)
@@ -2779,7 +2818,7 @@ function home(){
  const mv=F.filter(f=>f.tchg!=null).sort((a,b)=>mvDir==='up'?b.tchg-a.tchg:a.tchg-b.tchg).slice(0,6);
  const vo=F.filter(f=>f.tv).sort((a,b)=>b.tv-a.tv).slice(0,6);
  const vl=F.filter(f=>f.tvl).sort((a,b)=>b.tvl-a.tvl).slice(0,6);
- const rk=F.filter(f=>bad(f)||shorty(f)||pumpy(f)).sort((a,b)=>(bad(b)+shorty(b)+pumpy(b))-(bad(a)+shorty(a)+pumpy(a))||(a.worst||0)-(b.worst||0)||(b.sipct||0)-(a.sipct||0)).slice(0,6);
+ const rk=F.filter(f=>bad(f)||shorty(f)||pumpy(f)||dly(f)).sort((a,b)=>(bad(b)+shorty(b)+pumpy(b)+dly(b))-(bad(a)+shorty(a)+pumpy(a)+dly(a))||(a.worst||0)-(b.worst||0)||(b.sipct||0)-(a.sipct||0)).slice(0,6);
  const sh=F.filter(f=>f.pl>=2).sort((a,b)=>b.ps-a.ps).slice(0,6);
  const dz=F.filter(f=>f.dl>=2).sort((a,b)=>b.dz-a.dz||(b.tchg??-999)-(a.tchg??-999)).slice(0,6);
  const st=D.items.filter(i=>i.p!=null&&Math.abs(i.p)>=2&&i.sm).slice(0,6);
@@ -2787,7 +2826,7 @@ function home(){
  const vt=D.open?'장중 지금까지':'마지막 거래일';
  $('hl').innerHTML=box(`오늘 많이 ${mvDir==='up'?'오른':'내린'} 종목 <span style="float:right"><button class="chip" data-mv="up" aria-pressed="${mvDir==='up'}" style="min-height:30px;padding:3px 9px">상승</button> <button class="chip" data-mv="dn" aria-pressed="${mvDir==='dn'}" style="min-height:30px;padding:3px 9px">하락</button></span>`,mv.map(f=>li(f,chg(f)+`<small>${esc(f.tlab||'')}</small>`)).join(''),'주가 데이터가 없어요.')
   +box(`거래량 많은 종목 <small class="mut">${vt}</small>`,vo.map(f=>li(f,`<b>${nf(f.tv)}주</b><small>${f.rv?`평소의 ${f.rv>=10?Math.round(f.rv):f.rv}배 · `:''}${chg(f)||''}</small>`)).join(''),'거래량 데이터가 없어요.')
-  +box('위험 주식 <small class="mut">악재·공매도·급락 이력</small>',rk.map(f=>li(f,`${bad(f)?'<span class="pb p1">악재</span>':''}${shorty(f)?'<span class="pb p1">공매도 많음</span>':''}${pumpy(f)?'<span class="pb p1">급락 이력</span>':''}<small>${f.sipct!=null?'공매도 잔고 '+f.sipct.toFixed(0)+'%':''}</small>`)).join(''),'해당 종목이 없어요.')
+  +box('위험 주식 <small class="mut">악재·공매도·급락·상폐 위험</small>',rk.map(f=>li(f,`${bad(f)?'<span class="pb p1">악재</span>':''}${shorty(f)?'<span class="pb p1">공매도 많음</span>':''}${pumpy(f)?'<span class="pb p1">급락 이력</span>':''}${dly(f)?'<span class="pb p1">상폐 위험</span>':''}<small>${f.sipct!=null?'공매도 잔고 '+f.sipct.toFixed(0)+'%':''}</small>`)).join(''),'해당 종목이 없어요.')
   +box(`거래대금 많은 종목 <small class="mut">${vt}</small>`,vl.map(f=>li(f,`<b>${usd(f.tvl)}</b><small>${chg(f)||''}</small>`)).join(''),'거래대금 데이터가 없어요.')
   +box('주요 호재·악재 공시',st.map(i=>li(BY[i.k]||{k:i.k,n:i.c},pb(i.p,false)+`<small>${fd(i.d)}</small>`)).join(''),'최근 주요 공시가 없어요.')
   +box('공매도 몰림 신호',sh.map(f=>li(f,`<span class="sig s${f.pl}">${SL[f.pl]}</span><small>${f.sipct!=null?'잔고 '+f.sipct.toFixed(0)+'%':''}${f.sr!=null?' · 거래 비율 '+Math.round(f.sr)+'%':''}</small>`)).join(''),'해당 종목이 없어요.')
@@ -2807,7 +2846,10 @@ function flags(f){const a=[];
  if(f.best!=null&&f.best>=2)a.push(['최근 호재 공시','g']);
  if(f.al>=2)a.push([AL[f.al],'g']);
  if(f.pdn)a.push([`급등 후 급락 ${f.pdn}번 (1년)`,'r']);
- if(f.b1>=30)a.push([`$1 미만 ${f.b1}거래일 연속`,'r']);
+ if(delistHi(f))a.push(['상장폐지 위험 높음','r']);
+ if(f.b01)a.push([`$0.10 이하 ${f.b01}거래일`,'r']);
+ else if(f.b1>=30)a.push([`$1 미만 ${f.b1}거래일 연속`,'r']);
+ if(recentRS(f).length)a.push([`최근 1년 주식병합 ${recentRS(f).length}번`,'']);
  if((f.ins||{})['144'])a.push(['내부자 매도 예정 신고','r']);
  if((f.ins||{})['13d'])a.push(['5% 대주주 신고 (13D)','']);
  if(f.sh&&f.sh<5e6)a.push(['주식 수 적음','']);
@@ -2847,10 +2889,16 @@ function scoreView(){const S=D.score;
  <div class="scroll"><table class="sct"><thead><tr><th>신호</th><th>기록</th><th>1일 뒤 평균</th><th>1주 뒤 평균</th><th>1달 뒤 평균</th><th>실제 증자 서류</th></tr></thead><tbody>${rows}</tbody></table></div>
  <h2 style="margin-top:28px">최근 기록</h2>
  <div class="scroll"><table class="sct"><thead><tr><th>날짜</th><th>종목</th><th>신호</th><th>그날 주가</th><th>1일 뒤</th><th>1주 뒤</th><th>1달 뒤</th><th></th></tr></thead><tbody>${rec}</tbody></table></div>`}
-const b10=f=>{const sp=f.sp||[];let n=0;for(let i=sp.length-1;i>=0&&sp[i]<=0.1;i--)n++;return n};
+const fdi=d=>{const x=String(d||'').split('-');return x.length===3?`${x[0]}.${+x[1]}.${+x[2]}`:esc(d)};
+const yAgo=(()=>{const d=new Date();d.setFullYear(d.getFullYear()-1);return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`})();
+const recentRS=f=>(f.rsy||[]).filter(x=>x.d>=yAgo).sort((a,b)=>a.d<b.d?-1:1);
+const delistHi=f=>(f.b01>=10)||(f.b1>=30&&recentRS(f).length>0);
 function pennyBlock(f){const I=f.ins||{},rows=[];
- if(f.b1){const lv=b10(f)>=10?['r','$0.10 이하로 10거래일 이상 연속: 나스닥 규정상 바로 상장폐지 결정 대상이 될 수 있어요']:f.b1>=30?['r','30거래일 연속 $1 미만이라 나스닥 상장요건 미달 통지 기준을 넘었어요. 보통 180일 안에 회복해야 하고, 주식병합으로 이어지는 경우가 많아요']:f.b1>=20?['','30거래일 연속이 되면 상장요건 미달 통지 기준이에요']:['',''];
-  rows.push(['$1 미만 연속',`약 ${f.b1}거래일`,lv[1],lv[0]])}
+ const rsy=recentRS(f);
+ if(f.b1){const lv=f.b1>=30?['r','30거래일 연속 $1 미만이라 나스닥 상장요건 미달 통지 기준을 넘었어요. 보통 180일씩 회복 기간이 있고, 주식병합으로 이어지는 경우가 많아요']:f.b1>=20?['','30거래일 연속이 되면 상장요건 미달 통지 기준이에요']:['',''];
+  rows.push(['$1 미만 (종가)',`${f.b1s?fdi(f.b1s)+'부터 ':''}약 ${f.b1}거래일`,lv[1],lv[0]])}
+ if(f.b01)rows.push(['$0.10 이하 (종가)',`${f.b01s?fdi(f.b01s)+'부터 ':''}약 ${f.b01}거래일`,f.b01>=10?'10거래일 연속 $0.10 이하라 나스닥 규정상 회복 기간 없이 상장폐지 결정 대상이 될 수 있어요':'10거래일 연속 $0.10 이하가 되면 회복 기간 없이 상장폐지 결정 대상이에요','r']);
+ if(rsy.length)rows.push(['최근 1년 주식병합',rsy.map(x=>`${fdi(x.d)} ${x.r}:1`).join(' · '),f.b1?'주식병합 뒤 1년 안에 다시 30거래일 연속 $1 미만이 되면, 2025년 바뀐 규정상 회복 기간 없이 바로 상장폐지 결정 대상이 돼요':'주식병합 뒤 1년 안에 다시 $1 미만이 오래 이어지면 회복 기간 없이 상장폐지 결정 대상이 돼요',f.b1?'r':'']);
  if(I['144'])rows.push(['내부자 매도 예정 신고 (Form 144)',`최근 30일 ${I['144']}건`,`임원·대주주가 주식을 팔겠다고 신고했어요${I.l144?' (마지막 '+md(I.l144)+')':''}`,'r']);
  if(I['4'])rows.push(['내부자 거래 신고 (Form 4)',`최근 30일 ${I['4']}건`,'임원·10% 대주주의 매수·매도·보상 신고예요. 사고판 방향은 원문에서 확인하세요','']);
  if(I['13d']||I['13g'])rows.push(['5% 이상 대주주 신고',`최근 90일 ${[I['13d']?'13D '+I['13d']+'건':'',I['13g']?'13G '+I['13g']+'건':''].filter(Boolean).join(' · ')}`,I['13d']?'13D는 경영에 관여할 수 있는 지분 신고예요':'13G는 단순 투자 목적 지분 신고예요','']);
@@ -2901,6 +2949,7 @@ const TERMS=[
 ];
 const shorty=f=>f.pl===3||(f.sipct!=null&&f.sipct>=T.si)?1:0;
 const pumpy=f=>f.pdn>=2?1:0;
+const dly=f=>delistHi(f)?1:0;
 function accPage(){
  const r=F.filter(f=>f.al>=2||f.alday||(f.accw&&f.accw.some(w=>w.lvl>=2))).sort((a,b)=>(b.al||0)-(a.al||0)||(b.alday||0)-(a.alday||0));
  $('accl').innerHTML=r.length?r.map(f=>{const ws=f.accw||[];return `<li><div><a href="#s-${esc(f.k)}"><b class="f">${esc(f.k)}</b></a> <span class="mut">${esc(f.ko||f.n)}</span><div style="margin-top:4px">${ws.map(w=>`<span class="wch w${w.lvl}" title="큰 체결 ${w.n}건">${kt(w.w)}</span>`).join('')}</div></div><div style="text-align:right">${ac(f)}<small class="mut" style="display:block">${chg(f)||''}${f.acc?' · '+wl(f.acc.w):''}</small></div></li>`}).join('')
