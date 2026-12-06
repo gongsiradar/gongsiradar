@@ -443,6 +443,25 @@ PRICE_WORKERS = 8   # 주가를 동시에 받을 개수
 PRICE_TIMEOUT = 12  # 응답을 기다릴 최대 초
 
 
+SPLIT_RATIOS = (2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 35, 40, 50, 60, 70, 75, 80, 100, 120, 150, 200, 250, 300)
+
+
+def adjust_split(pts):
+    """가격 기록에 주식병합(역분할)으로 하루 만에 가격이 딱 떨어지는 배수로 뛴 날이 있으면,
+    그 전 날들의 가격 × 배수, 거래량 ÷ 배수로 병합 후 기준에 맞춰요. pts는 최신 날짜부터. (조정된 pts, 배수 또는 None)"""
+    for i in range(len(pts) - 1):
+        new, old = pts[i][1], pts[i + 1][1]
+        if old <= 0 or new / old < 3.5:
+            continue
+        x = new / old
+        r = min(SPLIT_RATIOS, key=lambda k: abs(x - k) / k)
+        if abs(x - r) / r > (0.03 if r < 10 else 0.08):  # 작은 배수는 진짜 급등과 헷갈리지 않게 더 엄격하게
+            continue
+        adj = pts[:i + 1] + [(d, c * r, h * r, lo * r, v / r) for d, c, h, lo, v in pts[i + 1:]]
+        return adj, r
+    return pts, None
+
+
 def one_price(ticker, start, end, skip_date=None):
     """한 종목의 최근 주가로 변동성을 계산해요. 실패하면 None. skip_date(장중인 오늘)는 빼요."""
     try:
@@ -461,6 +480,7 @@ def one_price(ticker, start, end, skip_date=None):
     pts = pts[:PRICE_DAYS + 1]  # 최신 날짜부터 와요
     if len(pts) < 6:
         return None
+    pts, rsr = adjust_split(pts)
     closes = [p[1] for p in pts][::-1]
     rets = [b / a - 1 for a, b in zip(closes, closes[1:]) if a > 0]
     if len(rets) < 3:
@@ -471,7 +491,7 @@ def one_price(ticker, start, end, skip_date=None):
     return {"vol": sd * 100, "chg": (closes[-1] / closes[0] - 1) * 100, "px": closes[-1], "pxd": d0[0],
             "hi": max(p[2] for p in pts), "lo": min(p[3] for p in pts), "vd": len(rets),
             "dchg": (d0[1] / d1[1] - 1) * 100, "drng": (d0[2] - d0[3]) / d1[1] * 100, "dd": d0[0],
-            "dv": int(d0[4]), "av": int(sum(p[4] for p in pts[1:]) / max(1, len(pts) - 1))}
+            "dv": int(d0[4]), "av": int(sum(p[4] for p in pts[1:]) / max(1, len(pts) - 1)), "rsr": rsr}
 
 
 def set_volume(f, is_open):
@@ -481,7 +501,7 @@ def set_volume(f, is_open):
         f["tv"], f["tvl"] = v, v * f["tpx"]
         # 최근 주식병합이 있으면 과거 거래량과 단위가 달라 '평소의 몇 배'를 빼요
         q = QUOTES.get(f["k"])
-        split = f.get("rs") or (q and f.get("px") and not 0.55 <= q[0] / f["px"] <= 1.8)
+        split = q and f.get("px") and not 0.55 <= q[0] / f["px"] <= 1.8  # 가격 기록과 현재가 단위가 다르면
         f["rv"] = round(v / f["av"], 1) if f.get("av") and not split else None
     else:
         for k in ("tv", "tvl", "rv"):
@@ -1303,7 +1323,7 @@ def build(firms, filings, meta, texts, short_days, si_date=None):
         if f["form"] in DILUTE_FORMS or "3.02" in it or "증자·주식 매각" in labels:
             firm["dil"] = True
         if "주식병합(역분할)" in labels:
-            firm["rs"], firm["rv"] = True, None
+            firm["rs"] = True
     for firm in firms.values():
         firm.pop("lsa", None)
     for firm in firms.values():
