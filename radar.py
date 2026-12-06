@@ -323,6 +323,9 @@ def universe():
         if cap is None and c in floats:
             cap, cd, src = floats[c][0], floats[c][1], "float"
         if not cap or cap <= 0 or cap >= MAX_CAP:
+            q = QUOTES.get(ticker)
+            if cap and cap >= MAX_CAP and q and q[1] is not None and q[1] >= 30:
+                print(f"    시총이 기준을 넘어 빠짐: {ticker} {q[1]:+.0f}% · 시총 ${cap / 1e6:.0f}M")
             continue
         firms[c] = {"cik": c, "k": ticker, "n": name, "cap": cap, "cd": cd, "src": src,
                     "s": FIN_STATUS.get(listed.get(ticker, "") if listed else "", "")}
@@ -1366,6 +1369,9 @@ def report(data):
     print(f"공시 {len(I)} · 요약 {len(read)} · 핵심 못 찾음 {len(miss)} · 강도 " +
           ", ".join(f"{k:+d}:{v}" for k, v in sorted(c.items())))
     report_acc(data)
+    up = sorted([f for f in F if f.get("tchg") is not None], key=lambda f: -f["tchg"])
+    print("상승률 상위: " + " · ".join(f"{f['k']} {f['tchg']:+.0f}% (시총 ${f['cap'] / 1e6:.0f}M, {f.get('tlab', '')})" for f in up[:6]))
+    print("하락률 상위: " + " · ".join(f"{f['k']} {f['tchg']:+.0f}%" for f in up[::-1][:6]))
     d = Counter(f.get("dl", 0) for f in F)
     print(f"증자 경보: 낮음 {d[0]} · 보통 {d[1]} · 높음 {d[2]} · 매우 높음 {d[3]} · 선반 등록 {cov('shf')} · S-1 {cov('s1')} · 424B {cov('atm')} · 현금 개월수 {cov('run')}")
     h = Counter(min(f.get("dz", 0) // 10 * 10, 90) for f in F)
@@ -2058,7 +2064,7 @@ const chg=f=>f.tchg==null?'':`<b class="${f.tchg>=0?'up':'dn'}">${f.tchg>=0?'+':
 const li=(f,extra)=>{const nm=f.ko||f.n;return `<li><span><a href="#s-${esc(f.k)}">${esc(f.k)}</a><small>${esc(nm.length>22?nm.slice(0,22)+'…':nm)}</small></span><span style="text-align:right">${extra}</span></li>`};
 function home(){
  $('upd').textContent=`갱신 ${D.updated} (한국 시간) · 주가 ${D.open?'미국 장중':'본장 종가'} 기준`;
- const mv=F.filter(f=>f.tchg!=null).sort((a,b)=>b.tabs-a.tabs).slice(0,6);
+ const mv=F.filter(f=>f.tchg!=null).sort((a,b)=>mvDir==='up'?b.tchg-a.tchg:a.tchg-b.tchg).slice(0,6);
  const vo=F.filter(f=>f.tv).sort((a,b)=>b.tv-a.tv).slice(0,6);
  const vl=F.filter(f=>f.tvl).sort((a,b)=>b.tvl-a.tvl).slice(0,6);
  const rk=F.filter(f=>bad(f)||shorty(f)).sort((a,b)=>(bad(b)+shorty(b))-(bad(a)+shorty(a))||(a.worst||0)-(b.worst||0)||(b.sipct||0)-(a.sipct||0)).slice(0,6);
@@ -2067,7 +2073,7 @@ function home(){
  const st=D.items.filter(i=>i.p!=null&&Math.abs(i.p)>=2&&i.sm).slice(0,6);
  const box=(t,list,empty)=>`<div class="sec"><h2>${t}</h2><ol>${list||`<li class="mut">${empty}</li>`}</ol></div>`;
  const vt=D.open?'장중 지금까지':'마지막 거래일';
- $('hl').innerHTML=box('오늘 많이 움직인 종목',mv.map(f=>li(f,chg(f)+`<small>${esc(f.tlab||'')}</small>`)).join(''),'주가 데이터가 없어요.')
+ $('hl').innerHTML=box(`오늘 많이 ${mvDir==='up'?'오른':'내린'} 종목 <span style="float:right"><button class="chip" data-mv="up" aria-pressed="${mvDir==='up'}" style="min-height:30px;padding:3px 9px">상승</button> <button class="chip" data-mv="dn" aria-pressed="${mvDir==='dn'}" style="min-height:30px;padding:3px 9px">하락</button></span>`,mv.map(f=>li(f,chg(f)+`<small>${esc(f.tlab||'')}</small>`)).join(''),'주가 데이터가 없어요.')
   +box(`거래량 많은 종목 <small class="mut">${vt}</small>`,vo.map(f=>li(f,`<b>${nf(f.tv)}주</b><small>${f.rv?`평소의 ${f.rv>=10?Math.round(f.rv):f.rv}배 · `:''}${chg(f)||''}</small>`)).join(''),'거래량 데이터가 없어요.')
   +box('위험 주식 <small class="mut">악재·공매도</small>',rk.map(f=>li(f,`${bad(f)?'<span class="pb p1">악재</span>':''}${shorty(f)?'<span class="pb p1">공매도 많음</span>':''}<small>${f.sipct!=null?'공매도 잔고 '+f.sipct.toFixed(0)+'%':''}</small>`)).join(''),'해당 종목이 없어요.')
   +box(`거래대금 많은 종목 <small class="mut">${vt}</small>`,vl.map(f=>li(f,`<b>${usd(f.tvl)}</b><small>${chg(f)||''}</small>`)).join(''),'거래대금 데이터가 없어요.')
@@ -2076,6 +2082,7 @@ function home(){
   +box('유상증자 위험 높은 종목',dz.map(f=>li(f,`<span class="dz l3">위험 높음</span><small>${chg(f)||'–'}</small>`)).join(''),'해당 종목이 없어요.');
 }
 const bad=f=>f.worst!=null&&f.worst<=-2?1:0;
+let mvDir='up';
 let my=[];try{my=JSON.parse(ls('sx_my')||'[]').filter(k=>BY[k])}catch(e){}
 let recent=[];try{recent=JSON.parse(ls('sx_recent')||'[]').filter(k=>BY[k])}catch(e){}
 function seen(k){recent=[k,...recent.filter(x=>x!==k)].slice(0,8);ls('sx_recent',JSON.stringify(recent));recUI()}
@@ -2195,6 +2202,7 @@ $('alv').addEventListener('click',async e=>{const b=e.target.closest('button');i
  if(b.dataset.on){await turnOn('amsg')}else if(b.dataset.o){const x=b.dataset.o;if(!opt.includes(x)&&!await turnOn('amsg'))return;opt=opt.includes(x)?opt.replace(x,''):(opt+x).split('').sort().join('');await save()}else if(b.dataset.rm){await toggleW(b.dataset.rm,'amsg')}
  alertView()});
 fltUI();
+$('hl').addEventListener('click',e=>{const b=e.target.closest('[data-mv]');if(b){mvDir=b.dataset.mv;home()}});
 $('flt').addEventListener('change',e=>{const k=e.target.dataset.k;if(k){FL[k]=e.target.value;page=0;table()}});
 $('flt').addEventListener('click',e=>{const b=e.target.closest('[data-x]');if(b){FL[b.dataset.x]=!FL[b.dataset.x];b.setAttribute('aria-pressed',FL[b.dataset.x]);page=0;table()}if(e.target.id==='csv')csv()});
 $('card').addEventListener('click',async e=>{const m=e.target.closest('[data-my]');if(m){const k=m.dataset.my;my=my.includes(k)?my.filter(x=>x!==k):[k,...my];ls('sx_my',JSON.stringify(my));m.setAttribute('aria-pressed',my.includes(k));m.textContent=my.includes(k)?'♥ 내 종목':'♡ 내 종목';myView()}
