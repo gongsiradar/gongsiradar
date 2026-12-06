@@ -3048,9 +3048,9 @@ footer{background:var(--ink);color:var(--bg)}footer p{margin:0 0 8px;font-size:1
    <p class="lead">스톡시는 시가총액 1억 달러 미만 나스닥 기업의 공시를 매일 읽고, 한국어 한 줄 요약과 호재·악재, 오늘 변동, 공매도, 워런트, 매집 신호를 한 화면에 정리해요.</p>
   </div>
   <ul class="feat">
-   <li><b class="n">1</b><div><b>공시 한 줄 요약</b><div class="mut">8-K·6-K 본문을 읽고 증자, 주식병합, 상장요건 같은 핵심을 한국어 문장으로 정리해요.</div></div></li>
-   <li><b class="n">2</b><div><b>호재·악재 판단</b><div class="mut">내용과 규모(시총 대비 조달 금액 등)를 함께 보고 호재·악재로 표시해요. Pro는 강한 호재부터 강한 악재까지 7단계와 근거까지 보여줘요.</div></div></li>
-   <li><b class="n">3</b><div><b>매집·공매도 신호</b><div class="mut">큰 정수 단위 체결 반복과 공매도 잔고·거래 비율을 근거와 함께 보여줘요.</div></div></li>
+   <li><b class="n">1</b><div><b>공시 한 줄 요약 · 30분마다</b><div class="mut">8-K·6-K 본문을 읽고 증자, 주식병합, 상장요건, 임상 같은 핵심을 한국어로 정리해요. 미국 평일엔 30분마다 새 공시를 확인해요.</div></div></li>
+   <li><b class="n">2</b><div><b>위험 근거 한눈에</b><div class="mut">유상증자 위험, 공매도·Reg SHO·결제 불이행, 상장폐지 위험($1 미만 기간·최근 병합), 급등 후 급락 이력을 종목마다 보여줘요.</div></div></li>
+   <li><b class="n">3</b><div><b>일정과 알림</b><div class="mut">실적 발표·주총·주식병합·FDA·임상 일정, 거래 정지, 매집 신호를 모으고 관심 종목이면 휴대폰으로 알려줘요. 아침엔 밤사이 브리핑도 와요.</div></div></li>
   </ul>
  </div>
  <div id="brief"></div>
