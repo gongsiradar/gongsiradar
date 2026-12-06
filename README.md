@@ -31,9 +31,8 @@
 1. onesignal.com 가입 (이용약관상 나이 조건이 있으면 부모님 계정으로) → **New App/Website** → 이름 `스톡시` → **Web** 선택
 2. **Typical Site**를 고르고 Site Name `스톡시`, Site URL `https://gongsiradar.github.io` (뒤에 `/gongsiradar`는 빼요)
 3. Auto Resubscribe 켜기, Default Icon은 비워 둬도 돼요 → 저장. 코드 붙여넣기 화면은 건너뛰어도 돼요(이미 들어 있어요)
-4. **Settings → Keys & IDs**에서 두 값을 복사해 GitHub Secrets에 넣기
-   - Name `ONESIGNAL_APP_ID` = App ID
-   - Name `ONESIGNAL_KEY` = **Add Key**로 만든 REST API 키 (`os_v2_`로 시작)
+4. **Settings → Keys & IDs**에서 **Add Key**로 REST API 키(`os_v2_`로 시작)를 만들어 GitHub Secrets에 넣기
+   - Name `ONESIGNAL_KEY` = 그 키 (App ID는 공개돼도 되는 값이라 radar.py에 이미 들어 있어요)
 5. Actions에서 **Run workflow** 한 번 → 사이트 메뉴에 **알림**이 켜져요
 
 - 관심 종목(최대 5개): 호재·악재 이상 공시는 하루 1번, 매집 신호는 장중 30분마다

@@ -33,8 +33,8 @@ VOL_HI = 10                # 오늘 등락률이 ±이 % 이상이면 강조
 SITE = "스톡시"            # 사이트 공식 이름
 PRO_PRICE = "월 4,900원"   # Pro 안내에 보여줄 가격 (예정)
 PRO_URL = ""               # 결제·신청 페이지 주소. 비워 두면 Pro 버튼이 "준비 중"으로 보여요
-# 사이트를 닫아도 오는 알림(웹 푸시). OneSignal 앱 ID와 키를 GitHub Secrets에 넣으면 켜져요. 없으면 알림 버튼이 안 보여요
-PUSH_APP = os.environ.get("ONESIGNAL_APP_ID", "").strip()
+# 사이트를 닫아도 오는 알림(웹 푸시). 알림 보내기는 GitHub Secrets의 ONESIGNAL_KEY가 있어야 돼요
+PUSH_APP = os.environ.get("ONESIGNAL_APP_ID", "").strip() or "dcf4c2a6-12af-4180-bdf0-a4faabd9c442"  # 공개돼도 되는 앱 ID (사이트에 원래 보여요)
 PUSH_KEY = os.environ.get("ONESIGNAL_KEY", "").strip()
 PUSH_WATCH = 5             # 관심 종목 최대 개수 (OneSignal 무료 요금제는 사람마다 이름표 6개까지라 5개 + 설정 1개)
 PUSH_MIN = 2               # 관심 종목 알림: 호재·악재 강도 ±2(호재·악재) 이상
