@@ -1221,8 +1221,17 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--out", default="site", help="결과를 저장할 폴더")
     p.add_argument("--quick", action="store_true", help="장중 30분 갱신 (가격·매집 신호만)")
+    p.add_argument("--names", action="store_true", help="대상 기업 티커와 영어 이름만 출력 (한국어 이름 만들기용)")
     a = p.parse_args()
     ua()
+    if a.names:
+        firms = universe()
+        ko = load_ko()
+        rows = sorted(firms.values(), key=lambda f: f["k"])
+        print(f"NAMES {len(rows)} (한국어 이름 없음 {sum(1 for f in rows if f['k'] not in ko)})")
+        for f in rows:
+            print(f"NAME\t{f['k']}\t{f['n']}\t{'O' if f['k'] in ko else '-'}")
+        return
     if a.quick and quick(a.out):
         return
     try:
@@ -1264,6 +1273,15 @@ def carry_acc(firms, out):
                     f[k] = o[k]
             n += 1
     print(f"    오늘({day}) 쌓인 30분 매집 기록 {n}곳 이어받음")
+
+
+def load_ko():
+    """저장소의 ko_names.json: {티커: 한국어 이름}"""
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "ko_names.json"), encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
 
 
 def write_site(data, out):

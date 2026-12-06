@@ -6,7 +6,13 @@ on:
     - cron: "17 6 * * 2-6"
     # 30분 갱신: 미국 월~금 장중 30분마다 가격과 지난 30분 매집 신호만 (장중이 아니면 바로 건너뛰어요)
     - cron: "*/30 13-21 * * 1-5"
-  workflow_dispatch: {}   # Actions 화면에서 버튼으로 바로 실행할 수도 있어요 (전체 갱신)
+  workflow_dispatch:      # Actions 화면에서 버튼으로 바로 실행할 수도 있어요
+    inputs:
+      mode:
+        description: "full = 전체 갱신, names = 기업 이름 목록만 출력 (사이트는 그대로)"
+        default: full
+        type: choice
+        options: [full, names]
 
 permissions:
   contents: read
@@ -29,7 +35,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: 사이트 만들기
-        run: python radar.py --out site ${{ github.event.schedule == '*/30 13-21 * * 1-5' && '--quick' || '' }}
+        run: python radar.py --out site ${{ github.event.schedule == '*/30 13-21 * * 1-5' && '--quick' || '' }} ${{ github.event.inputs.mode == 'names' && '--names' || '' }}
         env:
           SEC_UA: ${{ secrets.SEC_UA }}
       # 30분 갱신을 건너뛴 경우(장중이 아님)에는 site 폴더가 없어서 아래 배포도 건너뛰어요
