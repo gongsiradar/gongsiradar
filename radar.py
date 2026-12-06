@@ -2331,6 +2331,7 @@ def main():
         print("    ※ 성적표 오류:", e)
     if PUSH_APP and PUSH_KEY:
         push_events(data, base, "filings")
+        push_changes(data, base)
     path = write_site(data, a.out)
     print(f"완료: 기업 {len(firms):,}곳, 공시 {len(data['items']):,}건")
     report(data)
@@ -2620,6 +2621,34 @@ def score_summary(h):
     recent = sorted(h["ev"].values(), key=lambda e: e["ts"], reverse=True)[:60]
     return {"since": h.get("since"), "by": by,
             "recent": [{k: e[k] for k in ("k", "t", "d", "px", "lab", "d1", "w1", "m1", "off") if k in e} for e in recent]}
+
+
+def push_changes(data, base):
+    """하루 1번 전체 갱신 때, 관심 종목에 새로 생긴 일: 내부자 장내 매수·매도, Reg SHO 새 지정"""
+    if not (PUSH_APP and PUSH_KEY) or not base:
+        return
+    old = {f["k"]: f for f in base.get("firms") or []}
+    has_itr = any(f.get("itr") for f in old.values())  # 처음 켠 날은 이미 있던 걸로 알림 폭탄이 가지 않게
+    has_sho = any(f.get("sho") for f in old.values())
+    sent = set(data.get("pushed") or [])
+    day = str(datetime.now(KST).date())
+    url, n = site_url(), 0
+    for f in data["firms"]:
+        o = old.get(f["k"], {})
+        name = f.get("ko") or f["n"]
+        it, io = f.get("itr") or {}, o.get("itr") or {}
+        if has_itr and it.get("bv", 0) > io.get("bv", 0) + 1000 and f"ib:{f['k']}:{day}" not in sent:
+            who = ", ".join(r["who"] for r in it.get("top", []) if r["b"])[:60]
+            n += push_send(f"{f['k']} {name} · 내부자 장내 매수", f"최근 30일 {usd_s(it['bv'])} 매수 ({who})", watchers(f["k"]), f"{url}#s-{f['k']}")
+            sent.add(f"ib:{f['k']}:{day}")
+        if has_itr and it.get("sv", 0) > io.get("sv", 0) + 1000 and f"is:{f['k']}:{day}" not in sent:
+            n += push_send(f"{f['k']} {name} · 내부자 장내 매도", f"최근 30일 {usd_s(it['sv'])} 매도", watchers(f["k"]), f"{url}#s-{f['k']}")
+            sent.add(f"is:{f['k']}:{day}")
+        if has_sho and f.get("sho") and not o.get("sho") and f"sho:{f['k']}:{day}" not in sent:
+            n += push_send(f"{f['k']} {name} · Reg SHO 지정", "결제 불이행이 5거래일 넘게 쌓여 Reg SHO 지정 목록에 올랐어요", watchers(f["k"]), f"{url}#s-{f['k']}")
+            sent.add(f"sho:{f['k']}:{day}")
+    data["pushed"] = sorted(sent)
+    print(f"    새 변화 알림 {n}건")
 
 
 def push_halts(data):
@@ -3401,7 +3430,7 @@ function alertView(){
  <div class="sec"><p class="alst${on?' on':''}">${on?'이 기기에서 알림을 받고 있어요':'이 기기는 아직 알림이 꺼져 있어요'}</p>
   ${on?'':`<button class="pb2" data-on="1" style="max-width:340px">알림 켜기</button>`}${iosBox}<p class="amsg" id="amsg"></p>
   <h2 style="margin-top:22px">관심 종목 <span class="mut">${watch.length} / ${P.max}</span></h2>${wl}
-  <p class="mut">관심 종목에 <b>호재·악재 이상</b> 공시가 나오면 하루 1번(한국 시간 오후 3시쯤), <b>매집 신호</b>가 뜨면 미국 장중 30분마다 알려 드려요. 장중 <b>+30% 넘게 급등</b>하는데 <b>유상증자 위험 높음</b> 종목이면 그날 1번 알려 드려요. 뉴스 대기·SEC 정지 같은 큰 사유로 <b>거래 정지</b>되면 바로 알려 드려요.</p></div>
+  <p class="mut">관심 종목에 <b>호재·악재 이상</b> 공시가 나오면 하루 1번(한국 시간 오후 3시쯤), <b>매집 신호</b>가 뜨면 미국 장중 30분마다, <b>내부자 장내 매수·매도</b>나 <b>Reg SHO 지정</b>이 새로 생기면 하루 1번 알려 드려요. 장중 <b>+30% 넘게 급등</b>하는데 <b>유상증자 위험 높음</b> 종목이면 그날 1번 알려 드려요. 뉴스 대기·SEC 정지 같은 큰 사유로 <b>거래 정지</b>되면 바로 알려 드려요.</p></div>
  <div class="sec"><h2>모아 받기</h2>
   <p><button class="chip" data-o="s" aria-pressed="${opt.includes('s')}">주요 호재·악재 공시 모아 받기</button></p><p class="mut">전체 종목 중 영향이 큰 호재·악재 공시를 하루 1번 한 알림으로 모아 보내요.</p>
   <p><button class="chip" data-o="a" aria-pressed="${opt.includes('a')}">매집 신호 모아 받기</button></p><p class="mut">미국 장중 30분마다, 새 매집 신호가 뜬 종목을 한 알림으로 모아 보내요.</p>
