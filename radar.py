@@ -184,6 +184,12 @@ def fetch(url, sec=True, timeout=40):
     return data.decode("utf-8", "replace")
 
 
+def fetch_bytes(url, timeout=60):
+    _sec_wait()
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": ua()}), timeout=timeout) as r:
+        return r.read()
+
+
 def et_now():
     """미국 동부 시간 (서머타임 반영, 휴장일은 따로 따지지 않아요)"""
     u = datetime.now(timezone.utc)
@@ -315,6 +321,57 @@ def trade_halts(tickers):
     out.sort(key=lambda h: h["at"], reverse=True)
     print(f"    거래 정지 목록: 스톡시 종목 {len(out)}건 (정지 중 {sum(1 for h in out if not h['res'])}건)")
     return out
+
+
+FTD = "https://www.sec.gov/files/data/fails-deliver-data/cnsfails{}.zip"
+
+
+def fails_to_deliver(tickers, h):
+    """SEC 결제 불이행(FTD) 자료(반달마다 발표)에서 스톡시 종목의 결제 불이행 주식 수를 모아요.
+    새 파일이 나왔을 때만 내려받아요 (h['ftd'] = {file, data})."""
+    import io
+    import zipfile
+    today = datetime.now(KST).date()
+    names = []
+    y, m = today.year, today.month
+    for _ in range(3):
+        names += [f"{y}{m:02d}b", f"{y}{m:02d}a"]
+        y, m = (y, m - 1) if m > 1 else (y - 1, 12)
+    old = h.get("ftd") or {}
+    for nm in names:
+        if old.get("file") == nm:
+            return old.get("data", {}), nm
+        try:
+            raw = fetch_bytes(FTD.format(nm))
+        except Exception:
+            continue
+        try:
+            z = zipfile.ZipFile(io.BytesIO(raw))
+            txt = z.read(z.namelist()[0]).decode("latin-1")
+        except Exception:
+            continue
+        data = {}
+        for ln in txt.splitlines()[1:]:
+            p = ln.split("|")
+            if len(p) < 6 or p[2].strip().upper() not in tickers:
+                continue
+            try:
+                q, px = int(p[3]), float(p[5] or 0)
+            except ValueError:
+                continue
+            e = data.setdefault(p[2].strip().upper(), {"tot": 0, "max": 0, "days": 0, "last": "", "val": 0})
+            e["tot"] += q
+            e["max"] = max(e["max"], q)
+            e["days"] += 1
+            e["val"] = round(e["val"] + q * px)
+            d = p[0].strip()
+            iso = f"{d[:4]}-{d[4:6]}-{d[6:8]}"
+            e["last"] = max(e["last"], iso)
+        h["ftd"] = {"file": nm, "data": data}
+        print(f"    결제 불이행(FTD) {nm}: 스톡시 종목 {len(data)}곳")
+        return data, nm
+    print("    ※ 결제 불이행(FTD) 자료를 받지 못했어요")
+    return old.get("data", {}), old.get("file", "")
 
 
 SHO = "https://www.nasdaqtrader.com/dynamic/symdir/regsho/nasdaqth{}.txt"
@@ -2103,7 +2160,11 @@ def main():
         try:
             h = load_hist()
             sho = reg_sho(tick, h)
+            ftd, ftdf = fails_to_deliver(tick, h)
             save_hist(h)
+            for f in firms.values():
+                if f["k"] in ftd:
+                    f["ftd"] = dict(ftd[f["k"]], per=f"{ftdf[:4]}.{ftdf[4:6]} {'전반' if ftdf.endswith('a') else '후반'}")
             for f in firms.values():
                 if f["k"] in sho:
                     f["sho"] = {"s": sho[f["k"]]["s"], "n": sho[f["k"]]["n"]}
@@ -3228,6 +3289,7 @@ function pennyBlock(f){const I=f.ins||{},rows=[];
  if(rsy.length)rows.push(['최근 1년 주식병합',rsy.map(x=>`${fdi(x.d)} ${x.r}:1`).join(' · '),f.b1?'주식병합 뒤 1년 안에 다시 30거래일 연속 $1 미만이 되면, 2025년 바뀐 규정상 회복 기간 없이 바로 상장폐지 결정 대상이 돼요':'주식병합 뒤 1년 안에 다시 $1 미만이 오래 이어지면 회복 기간 없이 상장폐지 결정 대상이 돼요',f.b1?'r':'']);
  const H=haltOf(f.k);if(H.length)rows.push(['최근 거래 정지',`${H.length}번`,H.slice(0,3).map(h=>`${h.at.slice(5).replace('-','.')} ${h.r}${h.res?' → '+h.res+' 재개':' (정지 중)'}`).join(' · '),H.some(h=>!h.res)?'r':'']);
  if(f.sho)rows.push(['Reg SHO 지정',`${fdi(f.sho.s)}부터 ${f.sho.n}일째`,'결제 불이행(주식을 제때 못 넘긴 거래)이 5거래일 넘게 쌓인 종목이에요. 13거래일 넘게 이어지면 공매도 쪽에 강제 상환 의무가 생겨 숏 스퀴즈 이야기가 자주 나와요','r']);
+ if(f.ftd&&f.ftd.max>=10000){const X=f.ftd;rows.push(['결제 불이행 (FTD)',`하루 최대 ${nf(X.max)}주`,`${X.per} · ${X.days}일 동안 쌓임 · 마지막 ${fdi(X.last)}${f.sh?` · 발행주식의 ${(X.max/f.sh*100).toFixed(1)}%`:''}. 판 주식을 제때 못 넘긴 양이라 공매도 압력의 단서로 보기도 해요`,f.sh&&X.max/f.sh>=0.005?'r':''])}
  if(I['144'])rows.push(['내부자 매도 예정 신고 (Form 144)',`최근 30일 ${I['144']}건`,`임원·대주주가 주식을 팔겠다고 신고했어요${I.l144?' (마지막 '+md(I.l144)+')':''}`,'r']);
  const T=f.itr;
  if(T&&T.b)rows.push(['내부자 장내 매수 (30일)',`${nf(T.b)}주 · ${usd(T.bv)}`,`${T.nb}명이 직접 샀어요. `+T.top.filter(r=>r.b).map(r=>`${r.who}${r.role?' ('+r.role+')':''}`).join(', '),'g']);
@@ -3281,6 +3343,7 @@ const TERMS=[
  ['13D · 13G','어떤 투자자가 회사 지분 5% 이상을 갖게 되면 내는 신고예요. 13D는 경영 참여 가능, 13G는 단순 투자예요.'],
  ['거래 정지','뉴스 발표 대기(T1), 나스닥 정보 요청(T12), SEC 정지(H10) 같은 사유로 거래가 멈춘 것이에요. 변동성 일시정지(LULD)는 짧게 자주 걸리는 5분 정지예요.'],
  ['Reg SHO 지정','결제 불이행(판 주식을 제때 넘기지 못한 거래)이 5거래일 연속 일정 규모를 넘은 종목 목록이에요. 13거래일 넘게 이어지면 강제 상환 의무가 생겨요.'],
+ ['결제 불이행 (FTD)','판 쪽이 정해진 날까지 주식을 넘기지 못한 양이에요. SEC가 반달마다 발표해서 한두 주 늦게 나와요. 많이 쌓이면 무차입 공매도 논란이나 숏 스퀴즈 이야기가 나오기도 해요.'],
  ['급등 후 급락 이력','3거래일 안에 +50% 넘게 오른 뒤 10거래일 안에 고점보다 50% 넘게 떨어진 구간이에요. 흔히 \'설거지\'라고 부르는 모양이에요. 고점 무렵 증자 서류가 있었는지도 같이 보여줘요.'],
  ['나스닥 지정','나스닥이 붙이는 상태 표시예요. 보고서 지연, 상장요건 미달 같은 문제가 있으면 표시돼요.'],
 ];
