@@ -525,6 +525,94 @@ def one_price(ticker, start, end, skip_date=None):
             "sp": [float(f"{c:.4g}") for c in closes], "spd": [pts[-1][0], d0[0]]}
 
 
+HIST_Y = "https://api.nasdaq.com/api/quote/{}/historical?assetclass=stocks&fromdate={}&todate={}&limit=300"
+PD_UP, PD_DAYS_UP = 1.5, 3       # 3거래일 안에 +50% 이상 급등
+PD_DOWN, PD_DAYS_DOWN = 0.5, 10  # 그 뒤 10거래일 안에 고점 대비 -50% 이상 급락
+PD_MAX = 250                     # 한 번에 새로 받을 1년치 주가 종목 수 (1주일마다 새로)
+
+
+def adjust_all(pts):
+    """1년치에는 주식병합이 여러 번 있을 수 있어서 반복해서 맞춰요. pts는 최신 날짜부터."""
+    out, i, n = list(pts), 0, 0
+    while i < len(out) - 1 and n < 6:
+        new, old = out[i][1], out[i + 1][1]
+        if old > 0 and new / old >= 3.5:
+            x = new / old
+            r = min(SPLIT_RATIOS, key=lambda k: abs(x - k) / k)
+            if abs(x - r) / r <= (0.03 if r < 10 else 0.08):
+                out = out[:i + 1] + [(d, c * r, h * r, lo * r, v / r) for d, c, h, lo, v in out[i + 1:]]
+                n += 1
+        i += 1
+    return out
+
+
+def pump_dumps(ticker):
+    """1년치 주가에서 '급등 후 급락' 구간을 찾아요. [{s: 시작일, p: 고점일, up%, pk: 고점가, t: 바닥일, dn%}]"""
+    end = datetime.now(KST).date()
+    try:
+        d = json.loads(fetch(HIST_Y.format(ticker, end - timedelta(days=370), end), sec=False, timeout=PRICE_TIMEOUT + 8))
+    except Exception:
+        return None
+    pts = []
+    for r in ((d.get("data") or {}).get("tradesTable") or {}).get("rows") or []:
+        c = _pf(r.get("close"))
+        if c:
+            pts.append((r.get("date", ""), c, _pf(r.get("high")) or c, _pf(r.get("low")) or c, 0))
+    if len(pts) < 30:
+        return None
+    pts = adjust_all(pts)[::-1]  # 오래된 날짜부터
+    iso = lambda s: f"{s[6:10]}-{s[0:2]}-{s[3:5]}" if len(s) == 10 and s[2] == "/" else s
+    eps, i = [], PD_DAYS_UP
+    while i < len(pts):
+        base_j = min(range(i - PD_DAYS_UP, i), key=lambda j: pts[j][1])
+        if pts[i][1] / pts[base_j][1] >= PD_UP:
+            p = max(range(i, min(i + 3, len(pts))), key=lambda k: pts[k][1])
+            win = range(p + 1, min(p + 1 + PD_DAYS_DOWN, len(pts)))
+            if win:
+                t = min(win, key=lambda k: pts[k][1])
+                if pts[t][1] / pts[p][1] <= PD_DOWN:
+                    eps.append({"s": iso(pts[base_j][0]), "p": iso(pts[p][0]), "up": round((pts[p][1] / pts[base_j][1] - 1) * 100),
+                                "pk": float(f"{pts[p][1]:.4g}"), "t": iso(pts[t][0]), "dn": round((pts[t][1] / pts[p][1] - 1) * 100)})
+                    i = t + 1
+                    continue
+            i = p + 1
+            continue
+        i += 1
+    return eps
+
+
+def pump_history(firms):
+    """1주일에 한 번씩 1년치 주가로 '급등 후 급락' 이력을 새로 찾아 저장하고, 회사에 붙여요."""
+    from concurrent.futures import ThreadPoolExecutor
+    h = load_hist()
+    pd = h.setdefault("pd", {})
+    today = datetime.now(KST).date()
+    old = lambda k: (today - datetime.strptime(pd.get(k, {}).get("day", "2000-01-01"), "%Y-%m-%d").date()).days >= 7
+    todo = [f["k"] for f in firms.values() if old(f["k"])][:PD_MAX]
+    with ThreadPoolExecutor(max_workers=PRICE_WORKERS) as pool:
+        for k, eps in zip(todo, pool.map(pump_dumps, todo)):
+            if eps is not None:
+                pd[k] = {"day": str(today), "ep": eps}
+    save_hist(h)
+    n = 0
+    for f in firms.values():
+        eps = (pd.get(f["k"]) or {}).get("ep")
+        for k in ("pde", "pdn", "pdo"):
+            f.pop(k, None)
+        if not eps:
+            continue
+        offd = f.get("offd") or []
+        for e in eps:  # 고점 5일 전 ~ 10일 뒤 사이 증자 서류
+            lo = str(datetime.strptime(e["p"], "%Y-%m-%d").date() - timedelta(days=5))
+            hi = str(datetime.strptime(e["p"], "%Y-%m-%d").date() + timedelta(days=10))
+            hit = [x for x in offd if lo <= x <= hi]
+            if hit:
+                e["off"] = hit[0]
+        f["pde"], f["pdn"], f["pdo"] = eps[-5:], len(eps), sum(1 for e in eps if e.get("off"))
+        n += 1
+    print(f"    1년치 주가 새로 받음 {len(todo)}곳 · 급등 후 급락 이력 있는 종목 {n}곳")
+
+
 def set_volume(f, is_open):
     """거래량(tv)·거래대금(tvl)·평소 대비 배수(rv). 장중이면 지금까지 쌓인 양이에요."""
     v = VOLS.get(f["k"]) or f.get("dv")
@@ -920,8 +1008,12 @@ def offer_history(forms, dates):
             out["s1"] = d
         if fm in OFFER_FORMS and a <= 365:
             n12 += 1
+        if (fm in OFFER_FORMS or fm in ("S-1/A", "F-1/A", "424B3")) and a <= 400:
+            out.setdefault("offd", []).append(d)  # 급등 후 급락 이력과 맞춰 볼 증자 서류 날짜
     if n12:
         out["o12"] = n12
+    if "offd" in out:
+        out["offd"] = sorted(set(out["offd"]))[-40:]
     return out
 
 
@@ -1698,6 +1790,10 @@ def main():
             print("    ※ 실적 발표 일정을 받지 못했어요:", e)
             earn = []
         bio = bio_schedule(firms)
+        try:
+            pump_history(firms)
+        except Exception as e:
+            print("    ※ 급등 후 급락 이력 오류:", e)
     except Exception as e:
         print("오류가 났어요:", e)
         sys.exit(1)
@@ -2624,7 +2720,7 @@ function home(){
  const mv=F.filter(f=>f.tchg!=null).sort((a,b)=>mvDir==='up'?b.tchg-a.tchg:a.tchg-b.tchg).slice(0,6);
  const vo=F.filter(f=>f.tv).sort((a,b)=>b.tv-a.tv).slice(0,6);
  const vl=F.filter(f=>f.tvl).sort((a,b)=>b.tvl-a.tvl).slice(0,6);
- const rk=F.filter(f=>bad(f)||shorty(f)).sort((a,b)=>(bad(b)+shorty(b))-(bad(a)+shorty(a))||(a.worst||0)-(b.worst||0)||(b.sipct||0)-(a.sipct||0)).slice(0,6);
+ const rk=F.filter(f=>bad(f)||shorty(f)||pumpy(f)).sort((a,b)=>(bad(b)+shorty(b)+pumpy(b))-(bad(a)+shorty(a)+pumpy(a))||(a.worst||0)-(b.worst||0)||(b.sipct||0)-(a.sipct||0)).slice(0,6);
  const sh=F.filter(f=>f.pl>=2).sort((a,b)=>b.ps-a.ps).slice(0,6);
  const dz=F.filter(f=>f.dl>=2).sort((a,b)=>b.dz-a.dz||(b.tchg??-999)-(a.tchg??-999)).slice(0,6);
  const st=D.items.filter(i=>i.p!=null&&Math.abs(i.p)>=2&&i.sm).slice(0,6);
@@ -2632,7 +2728,7 @@ function home(){
  const vt=D.open?'장중 지금까지':'마지막 거래일';
  $('hl').innerHTML=box(`오늘 많이 ${mvDir==='up'?'오른':'내린'} 종목 <span style="float:right"><button class="chip" data-mv="up" aria-pressed="${mvDir==='up'}" style="min-height:30px;padding:3px 9px">상승</button> <button class="chip" data-mv="dn" aria-pressed="${mvDir==='dn'}" style="min-height:30px;padding:3px 9px">하락</button></span>`,mv.map(f=>li(f,chg(f)+`<small>${esc(f.tlab||'')}</small>`)).join(''),'주가 데이터가 없어요.')
   +box(`거래량 많은 종목 <small class="mut">${vt}</small>`,vo.map(f=>li(f,`<b>${nf(f.tv)}주</b><small>${f.rv?`평소의 ${f.rv>=10?Math.round(f.rv):f.rv}배 · `:''}${chg(f)||''}</small>`)).join(''),'거래량 데이터가 없어요.')
-  +box('위험 주식 <small class="mut">악재·공매도</small>',rk.map(f=>li(f,`${bad(f)?'<span class="pb p1">악재</span>':''}${shorty(f)?'<span class="pb p1">공매도 많음</span>':''}<small>${f.sipct!=null?'공매도 잔고 '+f.sipct.toFixed(0)+'%':''}</small>`)).join(''),'해당 종목이 없어요.')
+  +box('위험 주식 <small class="mut">악재·공매도·급락 이력</small>',rk.map(f=>li(f,`${bad(f)?'<span class="pb p1">악재</span>':''}${shorty(f)?'<span class="pb p1">공매도 많음</span>':''}${pumpy(f)?'<span class="pb p1">급락 이력</span>':''}<small>${f.sipct!=null?'공매도 잔고 '+f.sipct.toFixed(0)+'%':''}</small>`)).join(''),'해당 종목이 없어요.')
   +box(`거래대금 많은 종목 <small class="mut">${vt}</small>`,vl.map(f=>li(f,`<b>${usd(f.tvl)}</b><small>${chg(f)||''}</small>`)).join(''),'거래대금 데이터가 없어요.')
   +box('주요 호재·악재 공시',st.map(i=>li(BY[i.k]||{k:i.k,n:i.c},pb(i.p,false)+`<small>${fd(i.d)}</small>`)).join(''),'최근 주요 공시가 없어요.')
   +box('공매도 몰림 신호',sh.map(f=>li(f,`<span class="sig s${f.pl}">${SL[f.pl]}</span><small>${f.sipct!=null?'잔고 '+f.sipct.toFixed(0)+'%':''}${f.sr!=null?' · 거래 비율 '+Math.round(f.sr)+'%':''}</small>`)).join(''),'해당 종목이 없어요.')
@@ -2651,6 +2747,7 @@ function flags(f){const a=[];
  if(bad(f))a.push(['최근 악재 공시','r']);
  if(f.best!=null&&f.best>=2)a.push(['최근 호재 공시','g']);
  if(f.al>=2)a.push([AL[f.al],'g']);
+ if(f.pdn)a.push([`급등 후 급락 ${f.pdn}번 (1년)`,'r']);
  if(f.rv!=null&&f.rv>=3)a.push([`거래량 평소의 ${f.rv>=10?Math.round(f.rv):f.rv}배`,'']);
  if(f.run!=null&&f.run>=0&&f.run<6)a.push([`현금 약 ${Math.max(1,Math.round(f.run))}개월치`,'r']);
  if(f.s)a.push(['나스닥 지정: '+f.s,'r']);
@@ -2687,6 +2784,10 @@ function scoreView(){const S=D.score;
  <div class="scroll"><table class="sct"><thead><tr><th>신호</th><th>기록</th><th>1일 뒤 평균</th><th>1주 뒤 평균</th><th>1달 뒤 평균</th><th>실제 증자 서류</th></tr></thead><tbody>${rows}</tbody></table></div>
  <h2 style="margin-top:28px">최근 기록</h2>
  <div class="scroll"><table class="sct"><thead><tr><th>날짜</th><th>종목</th><th>신호</th><th>그날 주가</th><th>1일 뒤</th><th>1주 뒤</th><th>1달 뒤</th><th></th></tr></thead><tbody>${rec}</tbody></table></div>`}
+function pdBlock(f){if(!f.pdn)return '';
+ return `<div class="dzb d${f.pdn>=2?3:2}"><div class="dzh"><span class="dzl">급등 후 급락 이력</span><span class="mut">최근 1년 ${f.pdn}번${f.pdo?` · 그중 ${f.pdo}번은 급등 무렵 증자 서류`:''}</span></div>
+  <div class="scroll"><table class="tt" style="margin-top:8px"><tr><th>급등</th><th>고점</th><th>급락</th><th>증자 서류</th></tr>${f.pde.slice().reverse().map(e=>`<tr><td>${esc(md(e.s))}→${esc(md(e.p))} <b class="up">+${e.up}%</b></td><td>${px(e.pk)}</td><td>~${esc(md(e.t))} <b class="dn">${e.dn}%</b></td><td>${e.off?esc(md(e.off)):'<span class="mut">없음</span>'}</td></tr>`).join('')}</table></div>
+  <div class="mut" style="font-size:13px">3거래일 안에 +50% 넘게 오른 뒤 10거래일 안에 고점보다 50% 넘게 떨어진 구간이에요(종가 기준, 주식병합 반영). 흔히 '설거지'라고 부르는 모양이지만, 누가 사고팔았는지나 의도는 알 수 없어요.</div></div>`}
 function myView(){
  if(!my.length){$('myv').innerHTML='<p class="mut">아직 담은 종목이 없어요. 종목 검색에서 종목을 찾고 <b>♡ 내 종목</b>을 눌러 보세요.</p>';return}
  const cs=['k','tpx','tchg','tv','cap','dz','sg'];
@@ -2718,9 +2819,11 @@ const TERMS=[
  ['다 갚는 데 걸리는 일수','공매도 잔고 ÷ 하루 평균 거래량. 길수록 공매도가 한꺼번에 되사기(숏 스퀴즈) 어려워요.'],
  ['매집 신호 (베타)','1만 주 이상이면서 천 주 단위로 딱 떨어지는 큰 체결이 30분 안에 반복된 것을 표시해요. 누가 샀는지는 알 수 없어요.'],
  ['프리마켓 · 애프터마켓','미국 정규장(한국 시간 밤 11시 30분~새벽 6시, 서머타임엔 1시간 빠름) 앞뒤의 거래 시간이에요.'],
+ ['급등 후 급락 이력','3거래일 안에 +50% 넘게 오른 뒤 10거래일 안에 고점보다 50% 넘게 떨어진 구간이에요. 흔히 \'설거지\'라고 부르는 모양이에요. 고점 무렵 증자 서류가 있었는지도 같이 보여줘요.'],
  ['나스닥 지정','나스닥이 붙이는 상태 표시예요. 보고서 지연, 상장요건 미달 같은 문제가 있으면 표시돼요.'],
 ];
 const shorty=f=>f.pl===3||(f.sipct!=null&&f.sipct>=T.si)?1:0;
+const pumpy=f=>f.pdn>=2?1:0;
 function accPage(){
  const r=F.filter(f=>f.al>=2||f.alday||(f.accw&&f.accw.some(w=>w.lvl>=2))).sort((a,b)=>(b.al||0)-(a.al||0)||(b.alday||0)-(a.alday||0));
  $('accl').innerHTML=r.length?r.map(f=>{const ws=f.accw||[];return `<li><div><a href="#s-${esc(f.k)}"><b class="f">${esc(f.k)}</b></a> <span class="mut">${esc(f.ko||f.n)}</span><div style="margin-top:4px">${ws.map(w=>`<span class="wch w${w.lvl}" title="큰 체결 ${w.n}건">${kt(w.w)}</span>`).join('')}</div></div><div style="text-align:right">${ac(f)}<small class="mut" style="display:block">${chg(f)||''}${f.acc?' · '+wl(f.acc.w):''}</small></div></li>`}).join('')
@@ -2749,6 +2852,7 @@ function card(f,v){
    ${spk(f)?`<div class="spk"><b>급등 중</b> ${spk(f)} · 유상증자 위험이 높은 종목은 급등 직후 증자 공시가 나오는 일이 많아요</div>`:''}
    <div class="mut" style="font-size:13px">현금이 얼마나 남았는지, 증자할 수단(선반 등록·증자 서류)이 있는지, 워런트 물량이 많은지를 보고 근거가 여럿 겹친 종목에만 표시해요. 증자를 한다는 예고가 아니에요.</div></div>`
    :spk(f)?`<div class="spk" style="margin-top:14px"><b>급등 중</b> ${spk(f)}</div>`:''}
+  ${pdBlock(f)}
   <div class="cg">
    <div><b>PER</b><span class="v2">${x2(f.per,'배')||f.perx||'–'}</span><div class="mut">${f.ni!=null?'순이익 '+(f.ni<0?'-':'')+usd(Math.abs(f.ni))+' · '+ym(f.nid):'데이터 없음'}</div></div>
    <div><b>PBR</b><span class="v2">${x2(f.pbr,'배')||f.pbrx||'–'}</span><div class="mut">${f.eq!=null?'자본 '+(f.eq<0?'-':'')+usd(Math.abs(f.eq))+' · '+ym(f.eqd):'데이터 없음'}</div></div>
