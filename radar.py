@@ -1964,10 +1964,11 @@ def fast_filings(data):
     got, newest = current_filings(since)
     firms = {f["cik"]: f for f in data["firms"]}
     have = {i["a"] for i in data["items"]}
-    new = [f for f in got if f["cik"] in firms and f["form"] not in SKIP_FORMS and acc_of(f["file"]) not in have]
+    ours = [f for f in got if f["cik"] in firms and f["form"] not in SKIP_FORMS]
+    new = [f for f in ours if acc_of(f["file"]) not in have]
     new = list({acc_of(f["file"]): f for f in new}.values())
     fs["since"] = newest.isoformat()
-    print(f"    SEC 최신 공시 {len(got)}건 중 스톡시 종목 새 공시 {len(new)}건")
+    print(f"    SEC 최신 공시 {len(got)}건 중 스톡시 종목 {len(ours)}건, 그중 새 공시 {len(new)}건")
     if not new:
         return 0
     meta = {}
