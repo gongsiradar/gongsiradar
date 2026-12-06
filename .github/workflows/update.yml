@@ -4,15 +4,20 @@ on:
   schedule:
     # 전체 갱신: 한국 시간 화~토 오후 3시 17분 (전날 본장 종가와 SEC·FINRA 자료가 다 나온 뒤)
     - cron: "17 6 * * 2-6"
-    # 30분 갱신: 미국 월~금 장중 30분마다 가격과 지난 30분 매집 신호만 (장중이 아니면 바로 건너뛰어요)
-    - cron: "*/30 13-21 * * 1-5"
+    # 30분 갱신: 미국 평일 SEC 공시 시간(동부 6시~22시)에 30분마다 새 공시 확인,
+    # 장중이면 가격·거래량·지난 30분 매집 신호도. 바뀐 게 없으면 사이트를 다시 올리지 않아요
+    - cron: "*/30 10-23 * * 1-5"
+    - cron: "*/30 0-3 * * 2-6"
   workflow_dispatch:      # Actions 화면에서 버튼으로 바로 실행할 수도 있어요
     inputs:
       mode:
-        description: "full = 전체 갱신, names = 기업 이름 목록만 출력 (사이트는 그대로)"
+        description: "full = 전체 갱신, quick = 30분 갱신(새 공시·장중 가격), names = 기업 이름 목록만 출력"
         default: full
         type: choice
-        options: [full, names]
+        options: [full, quick, names]
+      hours:
+        description: "quick일 때 처음 몇 시간 전 공시부터 볼지 (기록이 없을 때만)"
+        default: "3"
 
 permissions:
   contents: write   # 신호 성적표 기록(history.json)을 data 브랜치에 저장하려고
@@ -38,9 +43,10 @@ jobs:
         run: |
           if git fetch -q origin data 2>/dev/null; then git worktree add -q hist FETCH_HEAD; else mkdir -p hist; fi
       - name: 사이트 만들기
-        run: python radar.py --out site ${{ github.event.schedule == '*/30 13-21 * * 1-5' && '--quick' || '' }} ${{ github.event.inputs.mode == 'names' && '--names' || '' }}
+        run: python radar.py --out site ${{ ((github.event_name == 'schedule' && github.event.schedule != '17 6 * * 2-6') || github.event.inputs.mode == 'quick') && '--quick' || '' }} ${{ github.event.inputs.mode == 'names' && '--names' || '' }}
         env:
           SEC_UA: ${{ secrets.SEC_UA }}
+          FAST_HOURS: ${{ github.event.inputs.hours }}
           # 사이트를 닫아도 오는 알림 (없으면 알림 기능만 꺼진 채로 돌아가요)
           ONESIGNAL_APP_ID: ${{ secrets.ONESIGNAL_APP_ID }}
           ONESIGNAL_KEY: ${{ secrets.ONESIGNAL_KEY }}

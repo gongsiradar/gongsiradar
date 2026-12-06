@@ -48,10 +48,10 @@ PUSH_NEG = {
               "증자 (공모·ATM)", "증자 (공모가 확정)", "주주 매도 설명서", "증자 등록 신청", "증자 등록 수정",
               "선반 등록 (증자 한도)", "선반 등록 수정", "사모 자금조달 신고", "증권 설명서"],
     "재무·사업 위험": ["계속기업 불확실성", "채무 불이행", "채무 조기상환 사유", "재무제표 재작성", "재무제표 신뢰 불가",
-                  "임상 실패", "계약 해지"],
+                  "임상 실패", "계약 해지", "FDA 거절(CRL)"],
 }
 PUSH_POS = {
-    "임상 성공·FDA": ["임상 성공", "FDA 승인·지정"],
+    "임상 성공·FDA": ["임상 성공", "FDA 승인·지정", "임상 승인(IND)", "임상 시작"],
     "수주·계약·제휴": ["수주·계약 획득", "제휴·라이선스", "인수합병 계약"],
     "자사주 매입": ["자사주 매입"],
     "위험 해소": ["상장요건 회복", "상장 유지 기한 연장", "증자 철회"],
@@ -958,7 +958,12 @@ def filing_text(cik, acc, primary, prospectus):
     if not prospectus:
         try:
             idx = json.loads(fetch(base + "index.json", timeout=20))
-            for it in idx.get("directory", {}).get("item", []):
+            items = idx.get("directory", {}).get("item", [])
+            if not names:  # 방금 올라온 공시는 본문 이름을 모를 수 있어서 첫 본문 문서를 골라요
+                main = [it.get("name", "") for it in items if it.get("name", "").lower().endswith((".htm", ".html"))
+                        and not re.search(r"(?i)ex-?\d|index|^r\d+\.htm", it.get("name", ""))]
+                names += main[:1]
+            for it in items:
                 n = it.get("name", "")
                 if re.search(r"ex-?99", n, re.I) and n.lower().endswith((".htm", ".html", ".txt")) and n not in names:
                     names.append(n)
@@ -1003,7 +1008,7 @@ SIGNALS = [
     (r"chapter 11|bankruptcy petition|voluntary petition", -3, "파산 절차"),
     (r"reverse (stock |share )?split|share consolidation", -2, "주식병합(역분할)"),
     (r"registered direct offering|underwritten (public )?offering|best[- ]efforts (public )?offering|"
-     r"public offering of|private placement|at[- ]the[- ]market|securities purchase agreement", -2, "증자·주식 매각"),
+     r"public offering of|private placement|at[- ]the[- ]market(?![- ](?:open|close|opening))|securities purchase agreement", -2, "증자·주식 매각"),
     (r"minimum bid price|deficiency (letter|notice)|not in compliance with (nasdaq )?listing rule|"
      r"notification (letter )?from the listing qualifications", -2, "상장요건 미달 통지"),
     (r"(received|receipt of|issued) (a |the )?(staff )?delisting determination|determined to delist|"
@@ -1026,6 +1031,8 @@ SIGNALS = [
     (r"terminat(ed|ion of) .{0,40}(agreement|merger)", -1, "계약 해지"),
     (r"regained compliance|now in compliance with|has regained", 2, "상장요건 회복"),
     (r"fda (approval|approved|clearance|cleared)|510\(k\) clearance|breakthrough (therapy|device) designation", 3, "FDA 승인·지정"),
+    (r"complete response letter|\bcrl\b", -3, "FDA 거절(CRL)"),
+    (r"clearance of (its |an |the )?investigational new drug|\bind\b (application )?(was |has been )?(cleared|accepted)|fda (has )?cleared (its |the )?ind", 1, "임상 승인(IND)"),
     (r"(awarded|wins|won|secured|received) .{0,50}(contract|purchase order|order worth)", 2, "수주·계약 획득"),
     (r"share (re)?purchase program|stock buyback|share buyback", 2, "자사주 매입"),
     (r"record (quarterly |annual )?revenue|revenue (increased|grew|rose) \d", 1, "매출 증가"),
@@ -1050,6 +1057,8 @@ MONTHS = {m: i for i, m in enumerate(["january", "february", "march", "april", "
                                        "september", "october", "november", "december"], 1)}
 # 이름표별 기본 문장 (요약에 쓰여요)
 SENT = {
+    "FDA 거절(CRL)": "FDA가 승인 대신 보완을 요구하는 서한(CRL)을 보냈어요. 승인이 늦어지거나 어려워질 수 있어요.",
+    "임상 승인(IND)": "FDA로부터 임상시험 계획(IND) 승인을 받았어요.",
     "파산 절차": "파산 절차를 시작했다는 내용이에요. 기존 주주에게 매우 중대한 일이에요.",
     "상장폐지 절차": "나스닥으로부터 상장폐지 결정을 통보받았어요. 심리를 요청하지 않으면 거래가 정지될 수 있어요.",
     "계속기업 불확실성": "회사가 계속 사업을 이어갈 수 있을지 불확실하다는 내용이 들어 있어요.",
@@ -1117,6 +1126,8 @@ def analyze(form, level, text, items=""):
                 tags.append((s, lab))
         if any(lab == "상장요건 회복" for _, lab in tags):
             tags = [x for x in tags if x[1] != "상장요건 미달 통지"]
+        if any(lab == "임상 승인(IND)" for _, lab in tags) and not re.search(r"fda approv|approved by the fda|510\(k\)|breakthrough", t):
+            tags = [x for x in tags if x[1] != "FDA 승인·지정"]  # IND 승인은 판매 승인이 아니에요
         score += sum(s for s, _ in tags)
     num = r"(\d[\d,]*(?:\.\d+)?)"  # 문장 끝 마침표는 숫자에 넣지 않아요
     money = r"\$\s?" + num + r"\s*(million|billion)?"
@@ -1148,16 +1159,42 @@ def analyze(form, level, text, items=""):
     if split and not any(lab == "주식병합(역분할)" for _, lab in tags):
         tags.append((-2, "주식병합(역분할)"))
         score -= 0 if prospectus else 2
-    m = re.search(r"effective (?:as of |on |at [^,]{0,30}on )?(" + "|".join(MONTHS) + r") (\d{1,2}), (\d{4})", t)
+    mon = "(" + "|".join(MONTHS) + r") (\d{1,2}), (\d{4})"
+    m = (re.search(r"split[- ]adjusted basis[^.]{0,80}?" + mon, t) or
+         re.search(r"effective (?:as of |on |at [^,]{0,30}on )?" + mon, t))
     eff = f"{MONTHS[m.group(1)]}월 {int(m.group(2))}일" if m else None
+    evs = []  # 일정 캘린더용: 주식병합 시행일, FDA 심사 예정일(PDUFA), 임상 결과·시작
+    if split and m:
+        evs.append({"t": "rs", "d": f"{m.group(3)}-{MONTHS[m.group(1)]:02d}-{int(m.group(2)):02d}", "x": f"{split}:1"})
+    if not prospectus:
+        pm = re.search(r"pdufa[^.]{0,100}?" + mon, t)
+        if pm:
+            pd = f"{pm.group(3)}-{MONTHS[pm.group(1)]:02d}-{int(pm.group(2)):02d}"
+            evs.append({"t": "pdufa", "d": pd})
+            tags.append((0, "FDA 심사 일정"))
+        ph = r"phase\s*(1b|1a|2a|2b|1/2|2/3|i/ii|ii/iii|iii|ii|i|1|2|3)\b"
+        res = re.search(ph + r"[^.]{0,80}(topline|top-line|results|data readout|readout|data)", t)
+        res2 = None if res else re.search(r"(?:topline|top-line|results|data) (?:from|of) (?:its |the |our )?(?:[a-z-]+ )?" + ph, t)
+        go = re.search(r"(?:first patient (?:has been |was )?(?:dosed|enrolled)|dosed (?:the )?first patient|initiat(?:ed|es|ion of)|commence[sd]?)[^.]{0,80}" + ph, t)
+        PH = {"i": "1", "ii": "2", "iii": "3", "i/ii": "1/2", "ii/iii": "2/3"}
+        if res or res2:
+            g = (res or res2).group(1)
+            evs.append({"t": "ph", "x": f"임상 {PH.get(g, g)}상 결과"})
+            tags.append((0, "임상 결과 발표"))
+        elif go:
+            evs.append({"t": "phs", "x": f"임상 {PH.get(go.group(1), go.group(1))}상 시작"})
+            tags.append((1, "임상 시작"))
+            score += 1
     tags.sort(key=lambda x: x[0])
     labels = list(dict.fromkeys(lab for _, lab in tags))
+    if "임상 결과 발표" in labels and any(x in labels for x in ("임상 성공", "임상 실패")):
+        labels.remove("임상 결과 발표")  # 성공·실패가 분명하면 그쪽 이름표만
 
     # ── 문장 만들기 (중요한 것부터 최대 3문장)
     out = []
     offering = prospectus or "증자·주식 매각" in labels
     if offering:
-        kind = ("ATM(시장에서 조금씩 파는) 방식으로 " if re.search(r"at[- ]the[- ]market", t) else
+        kind = ("ATM(시장에서 조금씩 파는) 방식으로 " if re.search(r"at[- ]the[- ]market(?![- ](?:open|close|opening))", t) else
                 "등록 직접공모로 " if "registered direct" in t else
                 "사모로 " if "private placement" in t else
                 "공모로 " if re.search(r"underwritten|public offering", t) else "")
@@ -1190,6 +1227,12 @@ def analyze(form, level, text, items=""):
         out.append("주식병합(역분할) 계획이 언급됐어요.")
     elif "주식병합 가능성 언급" in labels:
         out.append("요건을 회복하지 못하면 주식병합(역분할)을 할 수 있다고 밝혔어요.")
+    for e in evs:
+        if e["t"] == "pdufa":
+            y, mo, dd = e["d"].split("-")
+            out.append(f"FDA 심사 결과 예정일(PDUFA)이 {int(mo)}월 {int(dd)}일이에요.")
+        elif e["t"] in ("ph", "phs"):
+            out.append(e["x"] + ("를 발표했어요." if e["t"] == "ph" else "을 알렸어요."))
     for lab in sorted(labels, key=lambda x: -abs(next(s for s, l in tags if l == x))):
         if lab in ("증자·주식 매각", "주식병합(역분할)", "주식병합 가능성 언급", "상장요건 미달 통지") or lab not in SENT:
             continue
@@ -1213,7 +1256,7 @@ def analyze(form, level, text, items=""):
     sent = "neg" if score <= -2 else "pos" if score >= 2 else "mix" if (neg and pos) else "neu"
     extra = {"proceeds": proceeds_v or atm_v, "shares": shares,
              "contract": contract_v if "수주·계약 획득" in labels else None,
-             "buyback": buyback_v if "자사주 매입" in labels else None, "split": split}
+             "buyback": buyback_v if "자사주 매입" in labels else None, "split": split, "ev": evs}
     return score, sent, " ".join(out), labels, nw, extra
 
 
@@ -1279,55 +1322,63 @@ def classify(form, items):
     return (-1, "")
 
 
+def add_item(firms, f, meta, texts):
+    """공시 1건을 분석해 행(row)을 만들고, 그 회사의 합계(공시 수·악재·호재·최악·최고 등)를 더해요. 대상이 아니면 None"""
+    firm = firms.get(f["cik"])
+    if not firm or f["form"] in SKIP_FORMS:
+        return None
+    acc = acc_of(f["file"])
+    it = meta.get(acc, ("", ""))[0]
+    l, w = classify(f["form"], it)
+    title = f["form"] + (f" · {FORM_KO[f['form']]}" if f["form"] in FORM_KO else "")
+    if it:
+        title += " · Item " + it.replace(",", ", ")
+    sent, sm, labels, nw, p, pw = "", "", [], 0, None, []
+    evs = []
+    if acc in texts:
+        sc, sent, sm, labels, nw, extra = analyze(f["form"], l, texts[acc], it)
+        evs = [dict(e, d=e.get("d") or f["date"]) for e in extra.get("ev", [])]
+        if not w and labels:  # 6-K처럼 서류 이름만으론 모르는 공시는 본문에서 찾은 이름표를 붙여요
+            w, l = labels[0], (2 if sc < 0 else 1)
+        mag, pw = magnitude(firm, extra, nw)
+        p = strength(sc + mag)
+        if sent == "mix" and abs(p) <= 1:
+            p = 0
+        sent = "mix" if sent == "mix" and p == 0 else "neg" if p < 0 else "pos" if p > 0 else "neu"
+    elif w:  # 본문을 안 읽은 공시는 서류 종류만으로 강도를 정해요
+        p = {3: -2, 2: -1, 0: 1}.get(l, 0)
+        sent = "neg" if p < 0 else "pos" if p > 0 else ""
+    easy = EASY_SOLVED if l == 0 else EASY_INFO if l == 1 else EASY.get(w, "")
+    d = f["date"].replace("-", "")
+    row = ({"cik": f["cik"], "k": firm["k"], "c": firm["n"], "t": title, "d": d, "a": acc,
+                 "w": w, "l": l, "e": easy if w else "", "s": sent, "sm": sm, "p": p, "pw": pw, "lb": labels,
+                 "u": f"https://www.sec.gov/Archives/edgar/data/{f['cik']}/{acc.replace('-', '')}/{acc}-index.htm"})
+    if evs:
+        row["ev"] = evs
+    if l > firm.get("lv", -1):
+        firm["lv"], firm["lw"] = l, w
+    firm["nf"] = firm.get("nf", 0) + 1
+    if sent == "neg":
+        firm["neg"] = firm.get("neg", 0) + 1
+    if sent == "pos":
+        firm["pos"] = firm.get("pos", 0) + 1
+    if sm and sent and (d, acc) > (firm.get("lsd", ""), firm.get("lsa", "")):
+        firm["ls"], firm["lss"], firm["lsd"], firm["lsa"] = sm, sent, d, acc
+    if p is not None:
+        firm["sg"] = firm.get("sg", 0) + p
+        firm["worst"] = min(firm.get("worst", 0), p)
+        firm["best"] = max(firm.get("best", 0), p)
+    if nw > firm.get("nw", 0):
+        firm["nw"], firm["nwd"] = nw, d
+    if f["form"] in DILUTE_FORMS or "3.02" in it or "증자·주식 매각" in labels:
+        firm["dil"] = True
+    if "주식병합(역분할)" in labels:
+        firm["rs"] = True
+    return row
+
+
 def build(firms, filings, meta, texts, short_days, si_date=None):
-    rows = []
-    for f in filings:
-        firm = firms.get(f["cik"])
-        if not firm or f["form"] in SKIP_FORMS:
-            continue
-        acc = acc_of(f["file"])
-        it = meta.get(acc, ("", ""))[0]
-        l, w = classify(f["form"], it)
-        title = f["form"] + (f" · {FORM_KO[f['form']]}" if f["form"] in FORM_KO else "")
-        if it:
-            title += " · Item " + it.replace(",", ", ")
-        sent, sm, labels, nw, p, pw = "", "", [], 0, None, []
-        if acc in texts:
-            sc, sent, sm, labels, nw, extra = analyze(f["form"], l, texts[acc], it)
-            if not w and labels:  # 6-K처럼 서류 이름만으론 모르는 공시는 본문에서 찾은 이름표를 붙여요
-                w, l = labels[0], (2 if sc < 0 else 1)
-            mag, pw = magnitude(firm, extra, nw)
-            p = strength(sc + mag)
-            if sent == "mix" and abs(p) <= 1:
-                p = 0
-            sent = "mix" if sent == "mix" and p == 0 else "neg" if p < 0 else "pos" if p > 0 else "neu"
-        elif w:  # 본문을 안 읽은 공시는 서류 종류만으로 강도를 정해요
-            p = {3: -2, 2: -1, 0: 1}.get(l, 0)
-            sent = "neg" if p < 0 else "pos" if p > 0 else ""
-        easy = EASY_SOLVED if l == 0 else EASY_INFO if l == 1 else EASY.get(w, "")
-        d = f["date"].replace("-", "")
-        rows.append({"cik": f["cik"], "k": firm["k"], "c": firm["n"], "t": title, "d": d, "a": acc,
-                     "w": w, "l": l, "e": easy if w else "", "s": sent, "sm": sm, "p": p, "pw": pw, "lb": labels,
-                     "u": f"https://www.sec.gov/Archives/edgar/data/{f['cik']}/{acc.replace('-', '')}/{acc}-index.htm"})
-        if l > firm.get("lv", -1):
-            firm["lv"], firm["lw"] = l, w
-        firm["nf"] = firm.get("nf", 0) + 1
-        if sent == "neg":
-            firm["neg"] = firm.get("neg", 0) + 1
-        if sent == "pos":
-            firm["pos"] = firm.get("pos", 0) + 1
-        if sm and sent and (d, acc) > (firm.get("lsd", ""), firm.get("lsa", "")):
-            firm["ls"], firm["lss"], firm["lsd"], firm["lsa"] = sm, sent, d, acc
-        if p is not None:
-            firm["sg"] = firm.get("sg", 0) + p
-            firm["worst"] = min(firm.get("worst", 0), p)
-            firm["best"] = max(firm.get("best", 0), p)
-        if nw > firm.get("nw", 0):
-            firm["nw"], firm["nwd"] = nw, d
-        if f["form"] in DILUTE_FORMS or "3.02" in it or "증자·주식 매각" in labels:
-            firm["dil"] = True
-        if "주식병합(역분할)" in labels:
-            firm["rs"] = True
+    rows = [r for r in (add_item(firms, f, meta, texts) for f in filings) if r]
     for firm in firms.values():
         firm.pop("lsa", None)
     for firm in firms.values():
@@ -1425,12 +1476,15 @@ def main():
         print("오류가 났어요:", e)
         sys.exit(1)
     data = build(firms, filings, meta, texts, sdays, si_date)
+    base = load_base(a.out) or {}
+    if base.get("fast"):
+        data["fast"] = base["fast"]  # 30분 공시 확인이 어디까지 봤는지 이어받아요
     try:
         track(data, "full")
     except Exception as e:
         print("    ※ 성적표 오류:", e)
     if PUSH_APP and PUSH_KEY:
-        push_events(data, load_base(a.out), "filings")
+        push_events(data, base, "filings")
     path = write_site(data, a.out)
     print(f"완료: 기업 {len(firms):,}곳, 공시 {len(data['items']):,}건")
     report(data)
@@ -1589,12 +1643,12 @@ def track(data, mode):
         q = QUOTES.get(k)  # 시총이 커져 목록에서 빠진 종목도 나스닥 목록 가격으로 계속 따라가요
         return q[0] if q else None
 
-    if mode == "full":
-        for i in data["items"]:
+    for i in data["items"]:  # 30분 갱신에서 새로 들어온 공시도 바로 기록해요
             p = i.get("p")
             if p is not None and abs(p) >= 2 and f"f:{i['a']}" not in ev and price(i["k"]):
                 ev[f"f:{i['a']}"] = {"k": i["k"], "t": "neg" if p < 0 else "pos", "ts": ts, "d": today,
                                     "px": price(i["k"]), "lab": i.get("w") or ""}
+    if mode == "full":
         recent_dz = {e["k"] for e in ev.values() if e["t"] == "dz" and e["d"] >= (now - timedelta(days=45)).strftime("%Y-%m-%d")}
         for f in data["firms"]:
             if f.get("dl", 0) >= 2 and f["k"] not in recent_dz and f.get("tpx"):
@@ -1625,6 +1679,13 @@ def track(data, mode):
                     e["off"] = min(hit)
     cut = (now - timedelta(days=HIST_DAYS)).strftime("%Y-%m-%d")
     h["ev"] = {k: e for k, e in ev.items() if e["d"] >= cut}
+    cal = h.setdefault("cal", {})  # 일정: 주식병합 시행일·FDA 심사 예정일·임상 발표 (공시 7일이 지나도 남겨요)
+    for i in data["items"]:
+        for e in i.get("ev") or []:
+            cal[f"{i['a']}:{e['t']}"] = {"k": i["k"], "t": e["t"], "d": e["d"], "x": e.get("x", ""), "fd": i["d"], "a": i["a"]}
+    old = (now - timedelta(days=30)).strftime("%Y-%m-%d")
+    h["cal"] = {k: e for k, e in cal.items() if e["d"] >= old}
+    data["cal"] = sorted(h["cal"].values(), key=lambda e: e["d"])
     try:
         os.makedirs(os.path.dirname(hist_path()), exist_ok=True)
         with open(hist_path(), "w", encoding="utf-8") as fh:
@@ -1738,42 +1799,136 @@ def load_base(out):
         return None
 
 
+CURRENT = ("https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&datea=&dateb=&company=&type=&SIC=&State="
+           "&Country=&CIK=&owner=include&accno=&start={}&count=100&output=atom")
+
+
+def current_filings(since):
+    """SEC '방금 올라온 공시' 목록에서 since(시각) 이후 공시를 모아요. 최신 공시부터 100건씩 넘겨요."""
+    out, newest = [], since
+    for start in range(0, 2000, 100):
+        try:
+            x = fetch(CURRENT.format(start), timeout=30)
+        except Exception as e:
+            print("    ※ SEC 최신 공시 목록을 받지 못했어요:", e)
+            break
+        entries = re.findall(r"<entry>(.*?)</entry>", x, re.S)
+        if not entries:
+            break
+        older = False
+        for e in entries:
+            title = htmllib.unescape((re.search(r"<title>(.*?)</title>", e, re.S) or [None, ""])[1]).strip()
+            m = re.match(r"^(.*?) - (.*) \((\d{10})\) \(([^)]+)\)$", title)
+            link = re.search(r'href="([^"]+)"', e)
+            upd = re.search(r"<updated>(.*?)</updated>", e)
+            if not (m and link and upd):
+                continue
+            try:
+                t = datetime.fromisoformat(upd.group(1).strip())
+            except ValueError:
+                continue
+            if t < since:
+                older = True
+                continue
+            newest = max(newest, t)
+            acc = re.search(r"(\d{10}-\d{2}-\d{6})", link.group(1)) or re.search(r"(\d{10}-\d{2}-\d{6})", e)
+            if not acc or m.group(4) not in ("Filer", "Subject"):
+                continue
+            summ = htmllib.unescape((re.search(r"<summary[^>]*>(.*?)</summary>", e, re.S) or [None, ""])[1])
+            filed = re.search(r"Filed:\s*(?:</b>)?\s*(\d{4}-\d{2}-\d{2})", summ)
+            items = ",".join(dict.fromkeys(re.findall(r"Item (\d+\.\d{2})", summ)))
+            cik = str(int(m.group(3)))
+            out.append({"cik": cik, "form": m.group(1).strip(), "date": filed.group(1) if filed else t.strftime("%Y-%m-%d"),
+                        "file": f"edgar/data/{cik}/{acc.group(1)}.txt", "items": items})
+        if older:
+            break
+    return out, newest
+
+
+def fast_filings(data):
+    """30분마다: 우리 종목의 새 공시만 골라 본문을 읽고 요약해서 data에 더해요. 새로 더한 개수를 돌려줘요."""
+    fs = data.setdefault("fast", {})
+    try:
+        since = datetime.fromisoformat(fs["since"]) - timedelta(minutes=10)
+    except Exception:
+        since = datetime.now(timezone.utc) - timedelta(hours=float(os.environ.get("FAST_HOURS") or 3))
+    got, newest = current_filings(since)
+    firms = {f["cik"]: f for f in data["firms"]}
+    have = {i["a"] for i in data["items"]}
+    new = [f for f in got if f["cik"] in firms and f["form"] not in SKIP_FORMS and acc_of(f["file"]) not in have]
+    new = list({acc_of(f["file"]): f for f in new}.values())
+    fs["since"] = newest.isoformat()
+    print(f"    SEC 최신 공시 {len(got)}건 중 스톡시 종목 새 공시 {len(new)}건")
+    if not new:
+        return 0
+    meta = {}
+    for c in sorted({f["cik"] for f in new}):
+        part, _ = _meta_one(c)
+        meta.update(part)
+    for f in new:  # 방금 올라온 8-K는 등록 정보에 아직 없을 수 있어서, 목록에 적힌 항목 번호로 채워요
+        acc = acc_of(f["file"])
+        if not meta.get(acc, ("", ""))[0] and f.get("items"):
+            meta[acc] = (f["items"], meta.get(acc, ("", ""))[1])
+    texts = read_filings(new, meta)
+    rows = [r for r in (add_item(firms, f, meta, texts) for f in new) if r]
+    data["items"] = sorted(rows + data["items"], key=lambda r: (r["d"], r["a"]), reverse=True)
+    for firm in firms.values():
+        firm.pop("lsa", None)
+        firm["ps"], firm["pl"], firm["pr"] = short_signal(firm)
+    for r in rows:
+        print(f"    새 공시 {r['k']:<6} {r['t'][:30]:<30} {r.get('p')} | {(r.get('sm') or r.get('e') or '')[:100]}")
+    return len(rows)
+
+
 def quick(out):
-    """장중 30분 갱신: 공시 분석은 건너뛰고 현재 가격·상승률과 지난 30분 매집 신호만 새로 확인해요."""
-    if not market_open():
-        print("미국 장중이 아니라 이번 30분 갱신은 건너뛰어요")
-        return True
+    """30분 갱신: 미국 장중이면 가격·거래량·지난 30분 매집 신호를, 언제든(평일 SEC 공시 시간) 새 공시를 확인해요.
+    바뀐 게 없으면 사이트를 다시 올리지 않아요."""
+    is_open = market_open()
     data = load_base(out)
     if not data:
         print("기본 데이터가 없어 전체 갱신으로 바꿀게요")
         return False
     firms = {f["cik"]: f for f in data["firms"]}
     add_ko(firms)
+    b = []
+    if is_open:
+        try:
+            screener()
+        except Exception as e:
+            print("    ※ 현재 가격을 받지 못했어요:", e)
+        for f in firms.values():
+            q = QUOTES.get(f["k"])
+            if q and q[1] is not None:
+                f.update(tpx=q[0], tchg=q[1], tabs=abs(q[1]), tlab=f"장중 · 한국 시간 {datetime.now(KST):%H:%M} 기준")
+            set_volume(f, True)
+        b = done_buckets()
+        acc_scan(firms, b[-1:] if b else [])
     try:
-        screener()
+        nf = fast_filings(data)
     except Exception as e:
-        print("    ※ 현재 가격을 받지 못했어요:", e)
-    et = et_now()
-    for f in firms.values():
-        q = QUOTES.get(f["k"])
-        if q and q[1] is not None:
-            f.update(tpx=q[0], tchg=q[1], tabs=abs(q[1]), tlab=f"장중 · 한국 시간 {datetime.now(KST):%H:%M} 기준")
-        set_volume(f, True)
+        print("    ※ 새 공시 확인 오류:", e)
+        nf = 0
+    if not is_open and not nf:
+        print("장중이 아니고 새 공시도 없어서 이번 갱신은 사이트를 그대로 둬요")
+        return True
     for f in firms.values():
         f["dz"], f["dl"], f["dr"] = dilution(f)
-    b = done_buckets()
-    acc_scan(firms, b[-1:] if b else [])
     data["updated"] = datetime.now(KST).strftime("%Y.%m.%d %H:%M")
-    data["open"] = True
+    data["open"] = is_open
     data["etk"] = etk()
-    data["quick"] = b[-1] if b else ""
+    if is_open:
+        data["quick"] = b[-1] if b else ""
     try:
         track(data, "quick")
     except Exception as e:
         print("    ※ 성적표 오류:", e)
-    push_events(data, data, "acc")
+    if nf:
+        push_events(data, data, "filings")
+    if is_open:
+        push_events(data, data, "acc")
     path = write_site(data, out)
-    report_acc(data)
+    if is_open:
+        report_acc(data)
     print("30분 갱신 완료:", path)
     return True
 
@@ -1917,7 +2072,7 @@ nav.mn a[aria-current=page]{border-color:var(--red)}nav.mn a.pro-l{border:0;colo
 footer{background:var(--ink);color:var(--bg)}footer p{margin:0 0 8px;font-size:14px;max-width:80ch}
 </style></head><body>
 <header class="band"><div class="wrap hd2"><a class="logo" href="#home" style="color:inherit;text-decoration:none">스톡<b>시</b></a>
-<nav class="mn" id="nav"><a href="#home">홈</a><a href="#search">종목 검색</a><a href="#list">전체 종목</a><a href="#news">공시 요약</a><a href="#acc">매집 신호</a><a href="#score">성적표</a><a href="#my">내 종목</a><a href="#alert">알림</a><a class="pro-l" href="#pro">Pro</a></nav></div></header>
+<nav class="mn" id="nav"><a href="#home">홈</a><a href="#search">종목 검색</a><a href="#list">전체 종목</a><a href="#news">공시 요약</a><a href="#acc">매집 신호</a><a href="#cal">일정</a><a href="#score">성적표</a><a href="#my">내 종목</a><a href="#alert">알림</a><a class="pro-l" href="#pro">Pro</a></nav></div></header>
 <main class="band"><div class="wrap">
 <section data-v="home" hidden>
  <div class="hero">
@@ -1964,6 +2119,11 @@ footer{background:var(--ink);color:var(--bg)}footer p{margin:0 0 8px;font-size:1
 <section data-v="news" hidden><div class="sec"><h1 style="margin-bottom:10px">최근 공시 요약</h1>
  <div class="ctl" style="margin:4px 0 6px" id="ff"></div>
  <ul class="fl feed" id="feed"></ul></div></section>
+<section data-v="cal" hidden>
+ <h1>일정</h1>
+ <p class="lead">공시에서 뽑은 주식병합 시행일, FDA 심사 결과 예정일(PDUFA), 임상 결과·시작 발표를 모았어요. 공시 문장에서 자동으로 뽑아서 틀릴 수 있으니 원문을 확인하세요.</p>
+ <div id="calv"></div>
+</section>
 <section data-v="score" hidden>
  <h1>신호 성적표</h1>
  <p class="lead">스톡시 신호가 뜬 날의 주가를 적어 두고, 1일·1주·1달 뒤 주가와 비교해 매일 기록해요. 지난 결과일 뿐 앞으로도 같다는 뜻은 아니에요.</p>
@@ -2223,6 +2383,7 @@ function flags(f){const a=[];
  if(f.rv!=null&&f.rv>=3)a.push([`거래량 평소의 ${f.rv>=10?Math.round(f.rv):f.rv}배`,'']);
  if(f.run!=null&&f.run>=0&&f.run<6)a.push([`현금 약 ${Math.max(1,Math.round(f.run))}개월치`,'r']);
  if(f.s)a.push(['나스닥 지정: '+f.s,'r']);
+ calOf(f.k).filter(e=>e.d>=today).forEach(e=>a.push([`${md(e.d)} ${e.t==='rs'?'주식병합 '+e.x:e.t==='pdufa'?'FDA 심사 결과 예정':e.x}`,'r']));
  return a.length?`<div class="flags">${a.map(([t,c])=>`<span class="flag ${c}">${esc(t)}</span>`).join('')}</div>`:''}
 function spark(f){const v=f.sp;if(!v||v.length<3)return '';
  const lo=Math.min(...v),hi=Math.max(...v),w=300,h=60,r=hi-lo||1;
@@ -2233,6 +2394,15 @@ function spark(f){const v=f.sp;if(!v||v.length<3)return '';
   <div class="lab"><span>${esc(md(f.spd&&f.spd[0]))} · 최저 ${px(lo)}</span><span>최고 ${px(hi)} · ${esc(md(f.spd&&f.spd[1]))}</span></div></div>`}
 const SCN={neg:['악재 공시','떨어지면 맞은 쪽'],pos:['호재 공시','오르면 맞은 쪽'],dz:['유상증자 위험 높음','증자 서류가 나오면 맞은 쪽'],acc:['매집 신호 (베타)','오르면 맞은 쪽']};
 const pc=v=>v==null?'<span class="mut">–</span>':`<span class="${v>=0?'up':'dn'}">${v>=0?'+':''}${v.toFixed(1)}%</span>`;
+const CALT={rs:'주식병합 시행',pdufa:'FDA 심사 결과 예정일',ph:'임상 결과 발표',phs:'임상 시작'};
+const today=(()=>{const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`})();
+const calTxt=e=>e.t==='rs'?`주식병합 시행 (${esc(e.x)})`:e.t==='pdufa'?'FDA 심사 결과 예정일':esc(e.x||CALT[e.t]);
+const calOf=k=>(D.cal||[]).filter(e=>e.k===k);
+function calView(){const C2=D.cal||[];
+ const up=C2.filter(e=>e.d>=today),past=C2.filter(e=>e.d<today).reverse();
+ const row=e=>{const f=BY[e.k];const days=Math.round((new Date(e.d)-new Date(today))/864e5);return `<tr><td><b>${esc(md(e.d))}</b>${e.d>=today?`<small class="mut" style="display:block">${days===0?'오늘':days+'일 뒤'}</small>`:''}</td><td><a href="#s-${esc(e.k)}" style="color:inherit"><b class="f">${esc(e.k)}</b></a> <span class="mut">${esc(f?(f.ko||f.n):'')}</span></td><td><span class="flag ${e.t==='rs'||e.t==='pdufa'?'r':e.t==='phs'?'g':''}">${calTxt(e)}</span></td><td><small class="mut">공시 ${esc(md(e.fd))}</small></td></tr>`};
+ const tb=(rs,empty)=>rs.length?`<div class="scroll"><table class="sct"><thead><tr><th>날짜</th><th>종목</th><th>내용</th><th></th></tr></thead><tbody>${rs.map(row).join('')}</tbody></table></div>`:`<p class="mut">${empty}</p>`;
+ $('calv').innerHTML=`<h2>다가오는 일정</h2>${tb(up,'다가오는 일정이 아직 없어요.')}<h2 style="margin-top:26px">최근 발표 (30일)</h2>${tb(past,'최근 발표가 없어요.')}`}
 function scoreView(){const S=D.score;
  if(!S||!S.recent||!S.recent.length){$('scv').innerHTML='<p class="mut">기록을 막 시작했어요. 다음 전체 갱신부터 신호가 쌓이고, 하루가 지나면 1일 뒤 결과가 채워져요.</p>';return}
  const cell=r=>r?`${pc(r.avg)}<small class="mut" style="display:block">${r.n}건 · 떨어진 비율 ${r.down}%</small>`:'<span class="mut">아직 없음</span>';
@@ -2325,7 +2495,7 @@ $('ss').addEventListener('submit',e=>{e.preventDefault();go($('sq').value)});
 $('howto').appendChild($('how'));
 function route(){
  const h=location.hash.replace('#','')||'home';let v=h.startsWith('s-')?'search':h;
- if(!['home','search','list','news','acc','score','my','terms','alert','pro'].includes(v))v='home';
+ if(!['home','search','list','news','acc','cal','score','my','terms','alert','pro'].includes(v))v='home';
  document.querySelectorAll('[data-v]').forEach(s=>s.hidden=s.dataset.v!==v);
  document.querySelectorAll('#nav a').forEach(a=>a.getAttribute('href')==='#'+v?a.setAttribute('aria-current','page'):a.removeAttribute('aria-current'));
  if(h.startsWith('s-')){const f=BY[h.slice(2).toUpperCase()];$('sq').value=f?f.k:'';card(f,h.slice(2));if(f)seen(f.k)}else if(v==='search')recUI();else if(v==='search'&&!$('card').innerHTML)card(null,'');
@@ -2347,7 +2517,7 @@ $('card').addEventListener('click',async e=>{const m=e.target.closest('[data-my]
 $('myv').addEventListener('click',e=>{const b=e.target.closest('[data-rmmy]');if(b){my=my.filter(x=>x!==b.dataset.rmmy);ls('sx_my',JSON.stringify(my));myView()}});
 addEventListener('keydown',e=>{if(e.key==='/'&&!/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)){e.preventDefault();location.hash='search';setTimeout(()=>$('sq').focus(),50)}});
 $('termv').innerHTML=TERMS.map(([t,d])=>`<div><dt>${esc(t)}</dt><dd>${esc(d)}</dd></div>`).join('');
-head();table();feed();home();accPage();scoreView();myView();alertView();route();
+head();table();feed();home();accPage();calView();scoreView();myView();alertView();route();
 }
 </script></body></html>
 """
