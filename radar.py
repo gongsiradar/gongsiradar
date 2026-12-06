@@ -828,18 +828,25 @@ def offer_history(forms, dates):
 
 
 def dilution(f):
-    """증자 경보: '돈이 필요한가 + 팔 수단이 있나 + 팔기 좋은 때인가'를 점수로. (점수 0~100, 단계 0~3, 근거)"""
+    """증자 경보: '돈이 필요한가(현금) + 팔 수단이 있나(등록·서류) + 대기 물량(워런트)'을 점수로. (점수 0~100, 단계 0~3, 근거)
+    주가 급등은 점수에 넣지 않고 화면·알림에서 따로 보여줘요."""
     pts, why = 0, []
     def add(n, t):
         nonlocal pts
         pts += n
         why.append(t)
-    run = f.get("run")
+    run, cash, cp = f.get("run"), f.get("cash"), f.get("cashp")
     if run is not None and run >= 0:
-        if run < 6:
+        if run < 3:
+            add(35, f"현금이 지금 쓰는 속도로 약 {max(run, 0.5):.0f}개월치")
+        elif run < 6:
             add(30, f"현금이 지금 쓰는 속도로 약 {run:.0f}개월치")
         elif run < 12:
             add(15, f"현금이 지금 쓰는 속도로 약 {run:.0f}개월치")
+    elif run is None and cash is not None and cash < 3e6:
+        add(20, f"보유 현금이 {cash / 1e6:.1f}백만 달러뿐이에요")
+    if cp is not None and cp < 10 and (run is None or 0 <= run < 12):
+        add(5, f"현금이 시가총액의 {cp:.0f}%")
     if f.get("shf"):
         add(10, f"선반 등록(언제든 증자할 수 있는 한도)이 살아 있어요 ({f['shf'][:7].replace('-', '.')} 등록)")
     if f.get("s1"):
@@ -848,11 +855,6 @@ def dilution(f):
         add(10, f"최근 6개월 안에 실제로 주식을 판 설명서(424B5)가 있어요 ({f['atm'][:7].replace('-', '.')})")
     if f.get("o12", 0) >= 3:
         add(10, f"최근 1년 증자 관련 서류 {f['o12']}건 (자주 증자한 회사)")
-    t, c = f.get("tchg"), f.get("chg")
-    if (t is not None and t >= 30) or (c is not None and c >= 50):
-        add(20, "주가가 크게 올라 증자하기 좋은 때예요" + (f" (오늘 {t:+.0f}%)" if t is not None and t >= 30 else f" (최근 {f.get('vd', 20)}거래일 {c:+.0f}%)"))
-    elif c is not None and c >= 20:
-        add(10, f"최근 {f.get('vd', 20)}거래일 주가 {c:+.0f}%")
     if f.get("warp") is not None and f["warp"] >= HIGH_WARRANT:
         above = f.get("wpx") and f.get("tpx") and f["tpx"] >= float(f["wpx"])
         add(15 if above else 10, f"워런트가 발행주식의 {f['warp']:.0f}%" + (" · 주가가 행사가보다 높아요" if above else ""))
@@ -1685,6 +1687,7 @@ nav.mn a[aria-current=page]{border-color:var(--red)}nav.mn a.pro-l{border:0;colo
 .dzm i.on{background:var(--mut)}.d2 .dzm i.on{background:light-dark(#f08aa0,#a8394f)}.d3 .dzm i.on{background:var(--red)}
 .dzm+div{display:grid;grid-template-columns:repeat(4,1fr);max-width:420px;font-size:12px;color:var(--mut);margin:-6px 0 8px}
 .dzb ul{margin:0 0 8px;padding-left:1.2em}.dzb li{margin:2px 0}
+.spk{border-left:4px solid var(--red);background:var(--sel);padding:8px 12px;margin:0 0 10px;font-size:14px}.spk b{color:var(--red)}
 .dz{font-weight:800}.dz.l2,.dz.l3{color:var(--red)}
 .hd2{display:flex;justify-content:space-between;align-items:center;gap:10px 18px;flex-wrap:wrap}
 .hero{display:grid;grid-template-columns:minmax(0,1fr);gap:28px;align-items:end}@media(min-width:960px){.hero{grid-template-columns:minmax(0,6fr) minmax(0,5fr)}}
@@ -1770,7 +1773,7 @@ footer{background:var(--ink);color:var(--bg)}footer p{margin:0 0 8px;font-size:1
 </div></div></section>
 <div class="sec" style="margin-top:32px" id="how"><h2>숫자 읽는 법</h2>
 <p class="mut" style="margin:0 0 6px"><b>매집 신호 (베타)</b>는 미국 장중 30분마다, 오늘 많이 움직인 상위 200개 종목의 지난 30분 체결(nasdaq.com, 나스닥 거래소 체결만)을 확인해요. 1만 주 이상이면서 천 주 단위로 딱 떨어지는 큰 체결이 3번 이상이고 3분의 2 이상이 직전 체결가보다 같거나 높은 가격이면 "매집 신호", 6번 이상이거나 같은 크기가 3번 이상 반복되면 "강한 매집 신호"예요. 종목 카드에서 오늘의 30분 칸별 기록을 볼 수 있어요. 누가 샀는지는 알 수 없고, 다른 거래소·장외 체결은 빠져 있으며, GitHub 자동 실행이 몇 분~수십 분 늦게 돌 수 있어요.</p>
-<p class="mut" style="margin:0 0 6px"><b>증자 경보</b>는 소형주에서 가장 흔한 주가 하락 원인인 증자(새 주식 발행) 쪽 근거를 모은 점수예요. 현금이 몇 개월치 남았는지(최근 영업현금흐름 기준), 선반 등록(S-3·F-3, 3년 안)이나 새 증자 등록(S-1·F-1, 6개월 안)이 있는지, 최근 6개월에 실제로 주식을 판 설명서(424B5)가 있는지, 최근 1년에 회사가 직접 주식을 판 서류가 몇 건인지, 주가가 급등했는지(오늘 +30% 이상 또는 최근 20거래일 +50% 이상), 워런트가 많고 주가가 행사가보다 높은지, 최근 공시에 증자가 있는지를 더해 100점 만점으로 매겨요. 75점 이상 매우 높음, 55점 이상 높음, 35점 이상 보통이에요. 관심 종목이 장중 +30% 넘게 오르는데 증자 경보가 높음 이상이면 알림을 보내요. 증자 예고가 아니라 공개 자료에 있는 근거를 모은 것이에요.</p>
+<p class="mut" style="margin:0 0 6px"><b>증자 경보</b>는 소형주에서 가장 흔한 주가 하락 원인인 증자(새 주식 발행) 쪽 근거를 모은 점수예요. 현금이 몇 개월치 남았는지(최근 영업현금흐름 기준)와 보유 현금이 시총에 비해 얼마나 적은지, 선반 등록(S-3·F-3, 3년 안)이나 새 증자 등록(S-1·F-1, 6개월 안)이 있는지, 최근 6개월에 실제로 주식을 판 설명서(424B5)가 있는지, 최근 1년에 회사가 직접 주식을 판 서류가 몇 건인지, 워런트가 많고 주가가 행사가보다 높은지, 최근 공시에 증자가 있는지를 더해 100점 만점으로 매겨요. 주가 급등(오늘 +30% 이상 또는 최근 20거래일 +50% 이상)은 점수에 넣지 않고 종목 카드에 "급등 중"으로 따로 보여줘요. 75점 이상 매우 높음, 55점 이상 높음, 35점 이상 보통이에요. 관심 종목이 장중 +30% 넘게 오르는데 증자 경보가 높음 이상이면 알림을 보내요. 증자 예고가 아니라 공개 자료에 있는 근거를 모은 것이에요.</p>
 <p class="mut" style="margin:0 0 6px"><b>공시 신호</b>는 8-K·6-K 본문과 보도자료에서 "주식병합", "증자", "상장요건 미달·회복", "FDA 승인", "수주" 같은 표현을 찾아 만든 자동 요약이에요. <b>호재·악재</b>는 내용의 종류에 규모를 더해 정해요. 무료 화면은 호재·악재·중립으로, Pro는 7단계 강도와 근거로 보여줘요. 조달 금액이 시총의 몇 %인지, 주식 수가 얼마나 늘 수 있는지, 계약·자사주 매입 금액이 시총의 몇 %인지를 따지고, 공시마다 강도 근거를 적어 둬요. 호재·악재는 그런 내용이 보통 기존 주주에게 어떤 의미인지를 뜻하고, 주가 방향 예측이 아니에요. 보도자료 끝의 면책 문구는 읽지 않지만, 문장을 잘못 읽을 수 있으니 원문을 꼭 확인하세요.</p>
 <p class="mut" style="margin:0 0 6px"><b>오늘 변동</b>은 미국 장중에 갱신되면 그 시각 가격의 등락률이고, 장 마감 뒤나 주말에는 마지막 거래일 본장 종가 기준 등락률이에요. 일중 변동폭은 그날 최고가와 최저가 차이를 전날 종가로 나눈 값이에요. 장중 가격은 몇 분 늦을 수 있어요.</p>
 <p class="mut" style="margin:0 0 6px"><b>PER·PBR·PSR·ROE</b>는 SEC 재무 데이터(XBRL)의 최근 연간 순이익·매출과 최근 분기말 자본을 오늘 시가총액과 나눠 계산해요. PER = 시총 ÷ 순이익(적자면 "적자"), PBR = 시총 ÷ 자본(자본이 마이너스면 "자본잠식"), PSR = 시총 ÷ 매출, ROE = 순이익 ÷ 자본이에요. 해외 기업은 대략 환율로 달러 환산했고, 회사가 데이터로 신고하지 않았으면 비어 있어요. 회사 마크는 SEC에 등록된 홈페이지의 아이콘이고, 없으면 티커 글자로 대신해요.</p>
@@ -1803,6 +1806,7 @@ const pb=(p,mix)=>p==null?'':mix&&p===0?'<span class="pb mx">혼재</span>':PRO?
 const lockP='<a class="pb lk" href="#pro">강도 7단계는 Pro</a>';
 const SL=['','낮음','보통','높음'];
 const DL=['낮음','보통','높음','매우 높음'];
+const spk=f=>f.tchg!=null&&f.tchg>=30?`오늘 ${f.tchg>=0?'+':''}${f.tchg.toFixed(0)}%`:f.chg!=null&&f.chg>=50?`최근 ${f.vd||20}거래일 +${f.chg.toFixed(0)}%`:'';
 const AL=['','관찰','매집 신호','강한 매집 신호'];
 const ac=f=>f.al>=2?`<span class="ac a${f.al}">${D.open?'최근':'마지막'} 30분 ${AL[f.al]}</span>`:f.alday?`<span class="ac">오늘 신호 ${f.alday}칸</span>`:'';
 const wl=w=>{const[h,m]=w.split(':');return `${w}~${m==='30'?String(+h+1).padStart(2,'0')+':00':h+':30'}`};
@@ -1950,7 +1954,7 @@ function home(){
  $('hl').innerHTML=box('오늘 많이 움직인 종목',mv.map(f=>li(f,chg(f)+`<small>${esc(f.tlab||'')}</small>`)).join(''),'주가 데이터가 없어요.')
   +box('매집 신호 <small class="mut">베타 · 30분 단위</small>',am.map(f=>li(f,ac(f)+`<small>오늘 ${f.alday||0}칸${f.acc?' · '+wl(f.acc.w):''}</small>`)).join(''),'지금은 매집 신호가 없어요.')
   +box('공매도 몰림 신호',sh.map(f=>li(f,`<span class="sig s${f.pl}">${SL[f.pl]}</span><small>${f.ps}점</small>`)).join(''),'해당 종목이 없어요.')
-  +box('증자 경보 높은 종목 <small class="mut">오늘 변동순</small>',F.filter(f=>f.dl>=2).sort((a,b)=>(b.tchg??-999)-(a.tchg??-999)).slice(0,6).map(f=>li(f,`<span class="dz l${f.dl}">${DL[f.dl]}</span><small>${chg(f)||'–'} · ${f.dz}점</small>`)).join(''),'해당 종목이 없어요.')
+  +box('증자 경보 높은 종목 <small class="mut">점수순</small>',F.filter(f=>f.dl>=2).sort((a,b)=>b.dz-a.dz||(b.tchg??-999)-(a.tchg??-999)).slice(0,6).map(f=>li(f,`<span class="dz l${f.dl}">${DL[f.dl]}</span><small>${chg(f)||'–'} · ${f.dz}점</small>`)).join(''),'해당 종목이 없어요.')
   +box('주요 호재·악재 공시',st.map(i=>li(BY[i.k]||{k:i.k,n:i.c},pb(i.p,false)+`<small>${fd(i.d)}</small>`)).join(''),'최근 주요 공시가 없어요.');
 }
 function find(v){v=String(v||'').trim();if(!v)return null;const u=v.toUpperCase(),l=v.toLowerCase();return BY[u]||F.find(f=>(f.ko&&f.ko.includes(v))||f.n.toLowerCase().includes(l))}
@@ -1972,7 +1976,8 @@ function card(f,v){
   <div class="dzb d${f.dl||0}"><div class="dzh"><b>증자 경보</b><span class="dzl">${DL[f.dl||0]}</span><span class="mut">${f.dz||0}점 / 100</span></div>
    <div class="dzm">${[0,1,2,3].map(i=>`<i class="${i<=(f.dl||0)?'on':''}"></i>`).join('')}</div><div><span>낮음</span><span>보통</span><span>높음</span><span>매우 높음</span></div>
    ${f.dr&&f.dr.length?`<ul>${f.dr.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`:'<p class="mut" style="margin:0 0 8px">지금은 증자 쪽 근거가 거의 없어요.</p>'}
-   <div class="mut" style="font-size:13px">돈이 필요한지(현금), 팔 수단이 있는지(선반 등록·증자 서류), 팔기 좋은 때인지(급등·워런트)를 더한 점수예요. 증자를 한다는 예고가 아니라 근거 모음이에요.</div></div>
+   ${spk(f)?`<div class="spk"><b>급등 중</b> ${spk(f)}${f.dl>=2?' · 증자 경보가 높은 종목은 급등 직후 증자 공시가 나오는 일이 많아요':''}</div>`:''}
+   <div class="mut" style="font-size:13px">돈이 필요한지(현금 개월수·보유 현금), 팔 수단이 있는지(선반 등록·증자 서류), 대기 물량이 있는지(워런트)를 더한 점수예요. 주가 급등은 점수에 넣지 않고 따로 표시해요. 증자를 한다는 예고가 아니라 근거 모음이에요.</div></div>
   <div class="cg">
    <div><b>PER</b><span class="v2">${x2(f.per,'배')||f.perx||'–'}</span><div class="mut">${f.ni!=null?'순이익 '+(f.ni<0?'-':'')+usd(Math.abs(f.ni))+' · '+ym(f.nid):'데이터 없음'}</div></div>
    <div><b>PBR</b><span class="v2">${x2(f.pbr,'배')||f.pbrx||'–'}</span><div class="mut">${f.eq!=null?'자본 '+(f.eq<0?'-':'')+usd(Math.abs(f.eq))+' · '+ym(f.eqd):'데이터 없음'}</div></div>
