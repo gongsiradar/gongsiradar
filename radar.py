@@ -3217,6 +3217,8 @@ function home(){briefView();
 }
 const bad=f=>f.worst!=null&&f.worst<=-2?1:0;
 let mvDir='up';
+let memos={};try{memos=JSON.parse(ls('sx_memo')||'{}')}catch(e){}
+const memoOf=k=>memos[k]||'';
 let my=[];try{my=JSON.parse(ls('sx_my')||'[]').filter(k=>BY[k])}catch(e){}
 let recent=[];try{recent=JSON.parse(ls('sx_recent')||'[]').filter(k=>BY[k])}catch(e){}
 function seen(k){recent=[k,...recent.filter(x=>x!==k)].slice(0,8);ls('sx_recent',JSON.stringify(recent));recUI()}
@@ -3372,6 +3374,8 @@ function card(f,v){
   <div class="mut" style="margin-top:6px">실시간이 아니라 ${esc(D.updated)} (한국 시간) 갱신 기준이에요.</div>
   <div class="acts"><button class="chip my" data-my="${esc(f.k)}" aria-pressed="${my.includes(f.k)}">${my.includes(f.k)?'♥ 내 종목':'♡ 내 종목'}</button>${P?`<button class="chip wb" data-w="${esc(f.k)}" aria-pressed="${watch.includes(f.k)}">${watch.includes(f.k)?'★ 알림 받는 중':'☆ 관심 종목 알림'}</button>`:''}<button class="chip" data-cp="${esc(f.k)}">링크 복사</button></div><div class="amsg" id="cmsg"></div>
   ${spark(f)}
+  <div style="margin-top:12px"><label for="memo" class="mut" style="font-size:13px;font-weight:700">내 메모 <span style="font-weight:400">(이 기기에만 저장돼요)</span></label>
+  <textarea id="memo" data-k="${esc(f.k)}" rows="2" placeholder="예: 12/15 병합 후 다시 보기, 2달러 위에서는 조심" style="width:100%;margin-top:4px;font:15px 'Noto Sans KR',system-ui,sans-serif;padding:8px 10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);resize:vertical">${esc(memoOf(f.k))}</textarea></div>
   ${accb}
   ${f.dl>=2?`<div class="dzb d3"><div class="dzh"><span class="dzl">유상증자 위험 높음</span></div>
    <ul>${(f.dr||[]).map(x=>`<li>${esc(x)}</li>`).join('')}</ul>
@@ -3416,6 +3420,7 @@ $('alv').addEventListener('click',async e=>{const b=e.target.closest('button');i
  if(b.dataset.on){await turnOn('amsg')}else if(b.dataset.o){const x=b.dataset.o;if(!opt.includes(x)&&!await turnOn('amsg'))return;opt=opt.includes(x)?opt.replace(x,''):(opt+x).split('').sort().join('');await save()}else if(b.dataset.rm){await toggleW(b.dataset.rm,'amsg')}
  alertView()});
 fltUI();
+$('card').addEventListener('input',e=>{if(e.target.id==='memo'){const k=e.target.dataset.k,v=e.target.value.slice(0,500);if(v)memos[k]=v;else delete memos[k];ls('sx_memo',JSON.stringify(memos))}});
 $('calf').addEventListener('click',e=>{const b=e.target.closest('[data-cf]');if(b){calF=b.dataset.cf;calView()}});
 $('hl').addEventListener('click',e=>{const b=e.target.closest('[data-mv]');if(b){mvDir=b.dataset.mv;home()}});
 $('flt').addEventListener('change',e=>{const k=e.target.dataset.k;if(k){FL[k]=e.target.value;page=0;table()}});
