@@ -3163,6 +3163,7 @@ footer{background:var(--ink);color:var(--bg)}footer p{margin:0 0 8px;font-size:1
   </ul>
  </div>
  <div id="brief"></div>
+ <div id="mystrip"></div>
  <div class="hl" id="hl"></div>
 </section>
 <section data-v="search" hidden>
@@ -3366,19 +3367,19 @@ function table(){
 const FC={dil:['유상증자·희석',['증자','전환증권','발행 가능 주식','미등록 주식','선반 등록','사모','주주 매도','증권 설명서','신주 발행']],
  lst:['상장 유지·상폐',['상장','나스닥','SEC 등록','SEC 보고','보고서 지연','파산']],rs:['주식병합',['주식병합']],bio:['임상·FDA',['임상','FDA','IND']],
  deal:['계약·제휴',['수주','제휴','인수합병','계약']],mtg:['주주총회',['주총','안건']],fin:['재무 위험',['계속기업','채무','재무제표','자산 손상']]};
-let fc='';
+let fc='',fmine=false;
 const inFC=i=>{if(!fc)return true;const L=[...(i.lb||[]),i.w||''].join('|');return FC[fc][1].some(w=>L.includes(w))};
 function feed(){
  $('ff').innerHTML=[['','전체'],['neg','악재'],['pos','호재'],...(PRO?[['strong','강한 것만']]:[]),['mix','혼재']].map(([k,l])=>`<button class="chip" data-s="${k}" aria-pressed="${ff===k}">${l}</button>`).join('')
-  +'<span style="width:100%;height:0"></span>'+Object.entries(FC).map(([k,[l]])=>`<button class="chip" data-c="${k}" aria-pressed="${fc===k}">${l}</button>`).join('');
- const r=D.items.filter(i=>i.sm&&i.s&&(!ff||(ff==='strong'?Math.abs(i.p)===3:i.s===ff))&&inFC(i)).slice(0,80);
+  +(my.length?`<button class="chip" data-mine="1" aria-pressed="${fmine}">내 종목만</button>`:'')+'<span style="width:100%;height:0"></span>'+Object.entries(FC).map(([k,[l]])=>`<button class="chip" data-c="${k}" aria-pressed="${fc===k}">${l}</button>`).join('');
+ const r=D.items.filter(i=>i.sm&&i.s&&(!ff||(ff==='strong'?Math.abs(i.p)===3:i.s===ff))&&inFC(i)&&(!fmine||my.includes(i.k))).slice(0,80);
  $('feed').innerHTML=r.length?r.map(i=>item(i,true)).join(''):'<li class="mut">해당하는 공시가 없어요.</li>';
 }
 $('figs').addEventListener('click',e=>{const b=e.target.closest('[data-f]');if(b){fig=fig===b.dataset.f?'':b.dataset.f;page=0;head();table()}});
 $('q').addEventListener('input',e=>{q=e.target.value;page=0;table()});
 $('mode').addEventListener('click',e=>{const b=e.target.closest('[data-m]');if(b){mode=b.dataset.m;if(!cols().includes(sk)){sk='cap';sd=1}open=null;table()}});
 $('fn').addEventListener('click',e=>{onlyN=!onlyN;e.currentTarget.setAttribute('aria-pressed',onlyN);page=0;table()});
-$('ff').addEventListener('click',e=>{const b=e.target.closest('[data-s]');if(b){ff=b.dataset.s;feed()}const c=e.target.closest('[data-c]');if(c){fc=fc===c.dataset.c?'':c.dataset.c;feed()}});
+$('ff').addEventListener('click',e=>{const b=e.target.closest('[data-s]');if(b){ff=b.dataset.s;feed()}const c=e.target.closest('[data-c]');if(c){fc=fc===c.dataset.c?'':c.dataset.c;feed()}if(e.target.closest('[data-mine]')){fmine=!fmine;feed()}});
 document.querySelector('thead').addEventListener('click',e=>{const th=e.target.closest('th');if(!th)return;const k=th.dataset.s;if(k===sk)sd=-sd;else{sk=k;sd=['k','cap','sg','per','pbr','psr','tpx'].includes(k)?1:-1}page=0;table()});
 $('pg').addEventListener('click',e=>{const b=e.target.closest('[data-p]');if(b){page+=+b.dataset.p;table();scrollTo({top:$('tb').getBoundingClientRect().top+scrollY-120})}});
 const tog=e=>{const tr=e.target.closest('tr.r');if(!tr||e.target.closest('a'))return;open=open===tr.dataset.c?null:tr.dataset.c;table()};
@@ -3453,7 +3454,9 @@ function briefView(){const B=D.brief;if(!B){$('brief').innerHTML='';return}
   ${cell('오늘 일정',B.cal.map(e=>`${tk(e.k)}<span class="mut">${calT[e.t]||''}</span>`).join(' '))}
   ${B.halt?cell('거래 정지',`${B.halt}건 <a href="#home" class="mut" style="font-weight:400">아래 칸에서 보기</a>`):''}
  </div></div>`}
-function home(){briefView();
+function myStrip(){const el=$('mystrip');if(!el)return;if(!my.length){el.innerHTML='';return}
+ el.innerHTML=`<div class="sec" style="margin-bottom:22px"><h2>내 종목 <a href="#my" class="mut" style="font-size:13px;font-weight:600">전체 보기</a></h2><div style="display:flex;gap:10px;overflow-x:auto;padding-bottom:4px">${my.slice(0,12).map(k=>{const f=BY[k];const n=(flags(f).match(/flag r/g)||[]).length;return `<a href="#s-${esc(k)}" style="flex:0 0 auto;min-width:118px;border:1px solid var(--line);padding:10px 12px;color:var(--ink);text-decoration:none"><b class="f">${esc(k)}</b><div class="${(f.tchg||0)>=0?'up':'dn'}" style="font-weight:800">${f.tchg!=null?(f.tchg>=0?'+':'')+f.tchg.toFixed(1)+'%':'–'}</div><small class="mut">${px(f.tpx)}${n?` · <span class="dn">주의 ${n}</span>`:''}</small></a>`}).join('')}</div></div>`}
+function home(){briefView();myStrip();
  $('upd').textContent=`갱신 ${D.updated} (한국 시간) · 주가 ${D.open?'미국 장중':'본장 종가'} 기준`;
  const exl=D.ext?F.filter(f=>f.ext&&f.ext.s===D.ext):[];
  const mv=mvDir==='ext'?exl.sort((a,b)=>b.ext.chg-a.ext.chg).slice(0,6):F.filter(f=>f.tchg!=null).sort((a,b)=>mvDir==='up'?b.tchg-a.tchg:a.tchg-b.tchg).slice(0,6);
@@ -3723,7 +3726,7 @@ $('hl').addEventListener('click',e=>{const b=e.target.closest('[data-mv]');if(b)
 $('flt').addEventListener('change',e=>{const k=e.target.dataset.k;if(k){FL[k]=e.target.value;page=0;table()}});
 $('flt').addEventListener('click',e=>{const b=e.target.closest('[data-x]');if(b){FL[b.dataset.x]=!FL[b.dataset.x];b.setAttribute('aria-pressed',FL[b.dataset.x]);page=0;table()}if(e.target.id==='csv')csv()});
 $('card').addEventListener('toggle',e=>{if(e.target.tagName==='DETAILS')dcRun()},true);
-$('card').addEventListener('click',async e=>{const m=e.target.closest('[data-my]');if(m){const k=m.dataset.my;my=my.includes(k)?my.filter(x=>x!==k):[k,...my];ls('sx_my',JSON.stringify(my));m.setAttribute('aria-pressed',my.includes(k));m.textContent=my.includes(k)?'♥ 내 종목':'♡ 내 종목';myView()}
+$('card').addEventListener('click',async e=>{const m=e.target.closest('[data-my]');if(m){const k=m.dataset.my;my=my.includes(k)?my.filter(x=>x!==k):[k,...my];ls('sx_my',JSON.stringify(my));m.setAttribute('aria-pressed',my.includes(k));m.textContent=my.includes(k)?'♥ 내 종목':'♡ 내 종목';myView();myStrip();feed()}
  const ic=e.target.closest('[data-ics]');if(ic){icsDl(calOf(ic.dataset.ics).filter(x=>x.d>=today&&x.t!=='catq'),`stocksi_${ic.dataset.ics}.ics`)}
  const c=e.target.closest('[data-cp]');if(c){const u=location.href.split('#')[0]+'#s-'+c.dataset.cp;try{await navigator.clipboard.writeText(u);say('cmsg','링크를 복사했어요.')}catch(_){say('cmsg','복사가 막혀 있어요. 주소창의 주소를 복사해 주세요: '+u)}}});
 $('myv').addEventListener('click',e=>{const b=e.target.closest('[data-rmmy]');if(b){my=my.filter(x=>x!==b.dataset.rmmy);ls('sx_my',JSON.stringify(my));myView()}});
