@@ -2114,6 +2114,8 @@ def main():
     base = load_base(a.out) or {}
     if base.get("fast"):
         data["fast"] = base["fast"]  # 30분 공시 확인이 어디까지 봤는지 이어받아요
+    if base.get("brief"):
+        data["brief"] = base["brief"]  # 아침 브리핑은 다음 아침까지 그대로 보여요
     try:
         track(data, "full")
     except Exception as e:
@@ -2167,8 +2169,10 @@ def watchers(k):
 
 
 def opt(flag):
-    """설정 이름표 o 에 flag(s=강한 공시, a=매집)가 들어 있는 사람"""
-    return _or([{"field": "tag", "key": "o", "relation": "=", "value": v} for v in ("s", "a", "sa") if flag in v])
+    """설정 이름표 o 에 flag(s=강한 공시, a=매집, b=아침 브리핑)가 들어 있는 사람. 값은 글자를 정렬한 조합(예: 'abs')"""
+    from itertools import combinations
+    vals = ["".join(c) for n in (1, 2, 3) for c in combinations("abs", n)]
+    return _or([{"field": "tag", "key": "o", "relation": "=", "value": v} for v in vals if flag in v])
 
 
 def push_kind(i):
@@ -2578,6 +2582,46 @@ def fast_filings(data):
     return len(rows)
 
 
+BRIEF_HOUR = 7  # 한국 시간 아침 7시대 첫 30분 갱신 때 브리핑을 만들어요 (미국 장 마감 뒤)
+
+
+def briefing(data):
+    """밤사이(가장 최근 미국 거래일) 요약: 상승·하락, 강한 공시, 매집 신호, 급등+유상증자 위험, 거래 정지, 오늘 일정."""
+    day = session_day()
+    dd = day.replace("-", "")
+    F = [f for f in data["firms"] if f.get("tchg") is not None]
+    up = sorted(F, key=lambda f: -f["tchg"])[:3]
+    dn = sorted(F, key=lambda f: f["tchg"])[:3]
+    items = [i for i in data["items"] if i["d"] >= dd and i.get("p") is not None and abs(i["p"]) >= 2]
+    acc = [f for f in data["firms"] if f.get("al", 0) >= 2 and f.get("accd") == day]
+    spk = [f for f in F if f.get("dl", 0) >= 2 and f["tchg"] >= 30]
+    hl = [h for h in data.get("halts") or [] if h["at"][:10] >= str(datetime.strptime(day, "%Y-%m-%d").date() + timedelta(days=0))]
+    today = datetime.now(KST).date()
+    cal = [e for e in data.get("cal") or [] if e["d"] in (str(today), day) and e["t"] in ("earn", "rs", "pdufa", "mtg", "cat")]
+    pick = lambda fs: [{"k": f["k"], "c": round(f["tchg"], 1)} for f in fs]
+    b = {"day": str(today), "us": day, "up": pick(up), "dn": pick(dn),
+         "neg": [{"k": i["k"], "w": i.get("w") or ""} for i in items if i["p"] < 0][:6],
+         "pos": [{"k": i["k"], "w": i.get("w") or ""} for i in items if i["p"] > 0][:6],
+         "acc": [f["k"] for f in acc][:8], "spk": [f["k"] for f in spk][:6],
+         "halt": len(hl), "cal": [{"k": e["k"], "t": e["t"], "x": e.get("x", "")} for e in cal][:8]}
+    data["brief"] = b
+    print(f"    아침 브리핑: 상승 {[x['k'] for x in b['up']]}, 악재 {len(b['neg'])}, 호재 {len(b['pos'])}, 매집 {len(b['acc'])}, 일정 {len(b['cal'])}")
+    if PUSH_APP and PUSH_KEY:
+        parts = []
+        if b["up"]:
+            parts.append("상승 " + ", ".join(f"{x['k']} {x['c']:+.0f}%" for x in b["up"]))
+        if b["neg"] or b["pos"]:
+            parts.append(f"주요 공시 악재 {len(b['neg'])} · 호재 {len(b['pos'])}")
+        if b["acc"]:
+            parts.append(f"매집 신호 {len(b['acc'])}곳")
+        if b["spk"]:
+            parts.append("급등+유상증자 위험 " + ", ".join(b["spk"][:3]))
+        if b["cal"]:
+            parts.append(f"오늘 일정 {len(b['cal'])}건")
+        push_send(f"스톡시 아침 브리핑 ({day[5:].replace('-', '.')} 미국장)", " · ".join(parts)[:180] or "밤사이 큰 소식이 없었어요.",
+                  opt("b"), f"{site_url()}#home")
+
+
 def quick(out):
     """30분 갱신: 미국 장중이면 가격·거래량·지난 30분 매집 신호를, 언제든(평일 SEC 공시 시간) 새 공시를 확인해요.
     바뀐 게 없으면 사이트를 다시 올리지 않아요."""
@@ -2609,7 +2653,9 @@ def quick(out):
     except Exception as e:
         print("    ※ 새 공시 확인 오류:", e)
         nf = 0
-    if not is_open and not nf:
+    now_k = datetime.now(KST)
+    want_brief = now_k.hour == BRIEF_HOUR and (data.get("brief") or {}).get("day") != str(now_k.date()) and now_k.weekday() <= 5
+    if not is_open and not nf and not want_brief:
         print("장중이 아니고 새 공시도 없어서 이번 갱신은 사이트를 그대로 둬요")
         return True
     for f in firms.values():
@@ -2623,6 +2669,11 @@ def quick(out):
         track(data, "quick")
     except Exception as e:
         print("    ※ 성적표 오류:", e)
+    if want_brief:
+        try:
+            briefing(data)
+        except Exception as e:
+            print("    ※ 아침 브리핑 오류:", e)
     if nf:
         push_events(data, data, "filings")
     if is_open:
@@ -2750,6 +2801,9 @@ nav.mn a[aria-current=page]{border-color:var(--red)}nav.mn a.pro-l{border:0;colo
 .rec{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 0}.rec a{font:700 13px Archivo,"Noto Sans KR",system-ui,sans-serif;padding:5px 10px;border:1px solid var(--line);color:var(--ink);text-decoration:none}
 .terms{display:grid;grid-template-columns:repeat(auto-fit,minmax(18em,1fr));gap:4px 28px;margin:0;padding:0}.terms div{border-top:1px solid var(--line);padding:10px 0}.terms dt{font-weight:800}.terms dd{margin:2px 0 0;color:var(--mut);font-size:15px}
 .sct td,.sct th{white-space:nowrap}.sct .up,.sct .dn{font-weight:800}
+.brief{background:var(--soft);padding:18px 20px;margin:0 0 26px;border-left:5px solid var(--red)}.brief h2{margin:0 0 10px;font-size:20px}
+.brief .bg{display:grid;grid-template-columns:repeat(auto-fit,minmax(15em,1fr));gap:10px 22px}.brief .bg div{font-size:14.5px;line-height:1.6}.brief .bg b{display:block;font-size:12.5px;color:var(--mut)}
+.brief a{color:var(--ink);font-weight:700;text-decoration:none;margin-right:6px}.brief a:hover{color:var(--red)}
 .hd2{display:flex;justify-content:space-between;align-items:center;gap:10px 18px;flex-wrap:wrap}
 .hero{display:grid;grid-template-columns:minmax(0,1fr);gap:28px;align-items:end}@media(min-width:960px){.hero{grid-template-columns:minmax(0,6fr) minmax(0,5fr)}}
 .hero h1{font-size:clamp(34px,5vw,56px);margin-bottom:12px}.lead{font-size:17px;max-width:38em;margin:0 0 18px}
@@ -2790,6 +2844,7 @@ footer{background:var(--ink);color:var(--bg)}footer p{margin:0 0 8px;font-size:1
    <li><b class="n">3</b><div><b>매집·공매도 신호</b><div class="mut">큰 정수 단위 체결 반복과 공매도 잔고·거래 비율을 근거와 함께 보여줘요.</div></div></li>
   </ul>
  </div>
+ <div id="brief"></div>
  <div class="hl" id="hl"></div>
 </section>
 <section data-v="search" hidden>
@@ -3048,12 +3103,26 @@ function alertView(){
  <div class="sec"><h2>모아 받기</h2>
   <p><button class="chip" data-o="s" aria-pressed="${opt.includes('s')}">주요 호재·악재 공시 모아 받기</button></p><p class="mut">전체 종목 중 영향이 큰 호재·악재 공시를 하루 1번 한 알림으로 모아 보내요.</p>
   <p><button class="chip" data-o="a" aria-pressed="${opt.includes('a')}">매집 신호 모아 받기</button></p><p class="mut">미국 장중 30분마다, 새 매집 신호가 뜬 종목을 한 알림으로 모아 보내요.</p>
+  <p><button class="chip" data-o="b" aria-pressed="${opt.includes('b')}">아침 브리핑 받기</button></p><p class="mut">평일 아침 7시쯤, 밤사이 미국장 요약(상승·하락, 주요 공시, 매집 신호, 오늘 일정)을 한 알림으로 보내요.</p>
   <p class="mut" style="font-size:13px;margin-top:18px">알림은 정해진 규칙으로 찾은 정보일 뿐 매수·매도 권유가 아니에요. 알림을 보내려고 이 기기의 알림 주소와 관심 종목이 알림 서비스(OneSignal)에 저장돼요. 알림을 끄려면 위에서 빼거나 브라우저 설정에서 알림을 차단하면 돼요.</p></div></div>`;
 }
 $('tk').innerHTML=F.map(f=>`<option value="${esc(f.k)}">${esc(f.ko?f.ko+' · '+f.n:f.n)}</option>`).join('');
 const chg=f=>f.tchg==null?'':`<b class="${f.tchg>=0?'up':'dn'}">${f.tchg>=0?'+':''}${f.tchg.toFixed(1)}%</b>`;
 const li=(f,extra)=>{const nm=f.ko||f.n;return `<li><span><a href="#s-${esc(f.k)}">${esc(f.k)}</a><small>${esc(nm.length>22?nm.slice(0,22)+'…':nm)}</small></span><span style="text-align:right">${extra}</span></li>`};
-function home(){
+function briefView(){const B=D.brief;if(!B){$('brief').innerHTML='';return}
+ const tk=k=>`<a href="#s-${esc(k)}">${esc(k)}</a>`;
+ const cell=(t,v)=>v?`<div><b>${t}</b>${v}</div>`:'';
+ const calT={earn:'실적 발표',rs:'주식병합',pdufa:'FDA 심사',mtg:'주총',cat:'결과 발표'};
+ $('brief').innerHTML=`<div class="brief"><h2>아침 브리핑 <span class="mut" style="font-size:14px;font-weight:600">${esc(B.us.slice(5).replace('-','.'))} 미국장 · ${esc(B.day.slice(5).replace('-','.'))} 아침</span></h2><div class="bg">
+  ${cell('많이 오른 종목',B.up.map(x=>`<span style="white-space:nowrap;margin-right:8px">${tk(x.k)}<span class="up">${x.c>=0?'+':''}${x.c}%</span></span>`).join(' '))}
+  ${cell('많이 내린 종목',B.dn.map(x=>`<span style="white-space:nowrap;margin-right:8px">${tk(x.k)}<span class="dn">${x.c}%</span></span>`).join(' '))}
+  ${cell(`주요 공시 · 악재 ${B.neg.length} · 호재 ${B.pos.length}`,[...B.neg.map(x=>tk(x.k)),...B.pos.map(x=>tk(x.k))].join(' ')||'')}
+  ${cell(`매집 신호 ${B.acc.length}곳`,B.acc.map(tk).join(' '))}
+  ${cell('급등 + 유상증자 위험',B.spk.map(tk).join(' '))}
+  ${cell('오늘 일정',B.cal.map(e=>`${tk(e.k)}<span class="mut">${calT[e.t]||''}</span>`).join(' '))}
+  ${B.halt?cell('거래 정지',`${B.halt}건 <a href="#home" class="mut" style="font-weight:400">아래 칸에서 보기</a>`):''}
+ </div></div>`}
+function home(){briefView();
  $('upd').textContent=`갱신 ${D.updated} (한국 시간) · 주가 ${D.open?'미국 장중':'본장 종가'} 기준`;
  const mv=F.filter(f=>f.tchg!=null).sort((a,b)=>mvDir==='up'?b.tchg-a.tchg:a.tchg-b.tchg).slice(0,6);
  const vo=F.filter(f=>f.tv).sort((a,b)=>b.tv-a.tv).slice(0,6);
