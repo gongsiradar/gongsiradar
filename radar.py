@@ -1319,7 +1319,7 @@ def report(data):
     cov = lambda k: sum(1 for f in F if f.get(k) is not None)
     print("── 점검 요약 ──")
     print(f"기업 {len(F):,} · 현금 {cov('cash')} · 워런트 {cov('warp')} · 공매도 잔고 {cov('sipct')} · "
-          f"거래 비율 {cov('sr')} · 오늘 변동 {cov('tchg')} · 몰림 신호 높음 {sum(1 for f in F if f.get('pl') == 3)}")
+          f"거래 비율 {cov('sr')} · 오늘 변동 {cov('tchg')} · 거래량 {cov('tv')} · 평소 대비 {cov('rv')} · 몰림 신호 높음 {sum(1 for f in F if f.get('pl') == 3)}")
     print(f"가치 지표: PER {cov('per')}(적자 {cov('perx')}) · PBR {cov('pbr')}(자본잠식 {cov('pbrx')}) · PSR {cov('psr')} · "
           f"ROE {cov('roe')} · 홈페이지 {cov('web')} · 업종 {cov('ind')} · 한국어 이름 {cov('ko')}")
     miss = [f["k"] for f in F if not f.get("ko")]
