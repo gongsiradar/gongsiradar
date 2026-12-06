@@ -1199,7 +1199,10 @@ def report(data):
     print(f"기업 {len(F):,} · 현금 {cov('cash')} · 워런트 {cov('warp')} · 공매도 잔고 {cov('sipct')} · "
           f"거래 비율 {cov('sr')} · 오늘 변동 {cov('tchg')} · 몰림 신호 높음 {sum(1 for f in F if f.get('pl') == 3)}")
     print(f"가치 지표: PER {cov('per')}(적자 {cov('perx')}) · PBR {cov('pbr')}(자본잠식 {cov('pbrx')}) · PSR {cov('psr')} · "
-          f"ROE {cov('roe')} · 홈페이지 {cov('web')} · 업종 {cov('ind')}")
+          f"ROE {cov('roe')} · 홈페이지 {cov('web')} · 업종 {cov('ind')} · 한국어 이름 {cov('ko')}")
+    miss = [f["k"] for f in F if not f.get("ko")]
+    if miss:
+        print(f"한국어 이름 없는 종목 {len(miss)}: {' '.join(miss[:60])}{' …' if len(miss) > 60 else ''}")
     read = [i for i in I if i.get("sm")]
     miss = [i for i in read if i["sm"].startswith("눈에 띄는")]
     c = Counter(i["p"] for i in I if i.get("p") is not None)
@@ -1237,6 +1240,7 @@ def main():
     try:
         firms = universe()
         print(f"    조건에 맞는 기업 {len(firms):,}곳")
+        add_ko(firms)
         fundamentals(firms)
         prices(firms, os.path.dirname(os.path.abspath(__file__)))
         carry_acc(firms, a.out)
@@ -1284,6 +1288,15 @@ def load_ko():
         return {}
 
 
+def add_ko(firms):
+    ko = load_ko()
+    for f in firms.values():
+        if f["k"] in ko:
+            f["ko"] = ko[f["k"]]
+        else:
+            f.pop("ko", None)
+
+
 def write_site(data, out):
     folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), out)
     os.makedirs(folder, exist_ok=True)
@@ -1322,6 +1335,7 @@ def quick(out):
         print("기본 데이터가 없어 전체 갱신으로 바꿀게요")
         return False
     firms = {f["cik"]: f for f in data["firms"]}
+    add_ko(firms)
     try:
         screener()
     except Exception as e:
@@ -1387,6 +1401,7 @@ tr.r{cursor:pointer}tr.r:hover td{background:var(--soft)}tr.open td{background:v
 td .v{font:800 17px Archivo,system-ui,sans-serif;font-stretch:112%;white-space:nowrap;font-variant-numeric:tabular-nums}
 td .v.hot{color:var(--red)}td .v.up{color:var(--pos)}td .v.dn{color:var(--red)}td small{display:block;color:var(--mut);font-size:12px;line-height:1.35}
 td .tk{font:800 16px Archivo,system-ui,sans-serif;font-stretch:112%}
+.ko{font:800 15px "Noto Sans KR",system-ui,sans-serif;margin-left:4px}.ko2{font:800 .55em "Noto Sans KR",system-ui,sans-serif;letter-spacing:-.01em;vertical-align:.25em}
 .nm{display:flex;gap:10px;align-items:flex-start}.lg{position:relative;flex:0 0 32px;width:32px;height:32px;display:grid;place-items:center;font:800 15px Archivo,system-ui,sans-serif;color:#fff;background:hsl(var(--h) 55% 42%);overflow:hidden}
 .lg img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;padding:3px;opacity:0}.lg img.ok{opacity:1;background:#fff}.lg.big2{flex-basis:56px;width:56px;height:56px;font-size:26px}
 .mut2{color:var(--mut);font-size:14px}
@@ -1470,7 +1485,7 @@ footer{background:var(--ink);color:var(--bg)}footer p{margin:0 0 8px;font-size:1
 </section>
 <section data-v="search" hidden>
  <h1>종목 검색</h1>
- <form class="sbox" id="ss"><input id="sq" list="tk" placeholder="티커나 회사 이름" aria-label="종목 검색" autocomplete="off"><button type="submit">검색</button></form>
+ <form class="sbox" id="ss"><input id="sq" list="tk" placeholder="티커나 회사 이름 (한글 가능)" aria-label="종목 검색" autocomplete="off"><button type="submit">검색</button></form>
  <datalist id="tk"></datalist>
  <div id="card"></div>
 </section>
@@ -1553,14 +1568,14 @@ function head(){
  $('bars').innerHTML=e.length?e.map(([k,v])=>`<div class="row"><span>${esc(k)}</span><div class="bar"><i class="${v.g*2>v.n?'p':''}" style="width:${v.n/mx*100}%"></i></div><span class="n">${v.n}</span></div>`).join(''):'<div class="mut">해당 공시가 없어요.</div>';
 }
 function rows(){const s=q.trim().toLowerCase();
- let r=F.filter(f=>(!s||f.k.toLowerCase().includes(s)||f.n.toLowerCase().includes(s))&&(!fig||hot[fig](f))&&(!onlyN||f.nf));
+ let r=F.filter(f=>(!s||f.k.toLowerCase().includes(s)||f.n.toLowerCase().includes(s)||(f.ko&&f.ko.includes(q.trim())))&&(!fig||hot[fig](f))&&(!onlyN||f.nf));
  return r.sort((a,b)=>{const x=a[sk],y=b[sk];if(x==null&&y==null)return 0;if(x==null)return 1;if(y==null)return -1;return(typeof x==='string'?x.localeCompare(y):x-y)*sd});
 }
 const hue=k=>{let h=0;for(const c of k)h=(h*31+c.charCodeAt(0))%360;return h};
 const logo=f=>`<span class="lg" style="--h:${hue(f.k)}">${esc(f.k[0])}${f.web?`<img src="https://www.google.com/s2/favicons?domain=${encodeURIComponent(f.web)}&sz=64" alt="" loading="lazy" onload="if(this.naturalWidth>16)this.classList.add('ok');else this.remove()" onerror="this.remove()">`:''}</span>`;
 const x2=(v,suf)=>v==null?null:`${v>=100?Math.round(v):v>=10?v.toFixed(1):v.toFixed(2)}${suf||''}`;
 const C={
- k:f=>`<td><div class="nm">${logo(f)}<div><span class="tk">${esc(f.k)}</span> <small>${esc(f.n)}</small>${f.ind?`<small>${esc(f.ind)}</small>`:''}${f.s?`<span class="st">나스닥 지정: ${esc(f.s)}</span>`:''}</div></div></td>`,
+ k:f=>`<td><div class="nm">${logo(f)}<div><span class="tk">${esc(f.k)}</span>${f.ko?` <b class="ko">${esc(f.ko)}</b>`:''}<small>${esc(f.n)}</small>${f.ind?`<small>${esc(f.ind)}</small>`:''}${f.s?`<span class="st">나스닥 지정: ${esc(f.s)}</span>`:''}</div></div></td>`,
  tpx:f=>`<td data-l="주가"><span class="v">${px(f.tpx)}</span><small>${esc(f.tlab||'')}</small></td>`,
  tchg:f=>`<td data-l="오늘 변동">${f.tchg!=null?`<span class="v ${f.tchg>=0?'up':'dn'}">${f.tchg>=0?'+':''}${f.tchg.toFixed(1)}%</span>${f.drng!=null&&!D.open?`<small>일중 변동폭 ${f.drng.toFixed(0)}%</small>`:''}`:'<span class="v">–</span>'}${ac(f)}</td>`,
  cap:f=>`<td data-l="시총"><span class="v">${usd(f.cap)}</span><small>${f.src==='cap'?'오늘':'유통시총 '+ym(f.cd)}</small></td>`,
@@ -1615,9 +1630,9 @@ $('pg').addEventListener('click',e=>{const b=e.target.closest('[data-p]');if(b){
 const tog=e=>{const tr=e.target.closest('tr.r');if(!tr||e.target.closest('a'))return;open=open===tr.dataset.c?null:tr.dataset.c;table()};
 $('tb').addEventListener('click',tog);$('tb').addEventListener('keydown',e=>{if(e.key==='Enter')tog(e)});
 const BY={};F.forEach(f=>BY[f.k]=f);
-$('tk').innerHTML=F.map(f=>`<option value="${esc(f.k)}">${esc(f.n)}</option>`).join('');
+$('tk').innerHTML=F.map(f=>`<option value="${esc(f.k)}">${esc(f.ko?f.ko+' · '+f.n:f.n)}</option>`).join('');
 const chg=f=>f.tchg==null?'':`<b class="${f.tchg>=0?'up':'dn'}">${f.tchg>=0?'+':''}${f.tchg.toFixed(1)}%</b>`;
-const li=(f,extra)=>`<li><span><a href="#s-${esc(f.k)}">${esc(f.k)}</a><small>${esc(f.n.length>26?f.n.slice(0,26)+'…':f.n)}</small></span><span style="text-align:right">${extra}</span></li>`;
+const li=(f,extra)=>{const nm=f.ko||f.n;return `<li><span><a href="#s-${esc(f.k)}">${esc(f.k)}</a><small>${esc(nm.length>22?nm.slice(0,22)+'…':nm)}</small></span><span style="text-align:right">${extra}</span></li>`};
 function home(){
  $('upd').textContent=`갱신 ${D.updated} (한국 시간) · 주가 ${D.open?'미국 장중':'본장 종가'} 기준`;
  const mv=F.filter(f=>f.tchg!=null).sort((a,b)=>b.tabs-a.tabs).slice(0,6);
@@ -1630,7 +1645,7 @@ function home(){
   +box('공매도 몰림 신호',sh.map(f=>li(f,`<span class="sig s${f.pl}">${SL[f.pl]}</span><small>${f.ps}점</small>`)).join(''),'해당 종목이 없어요.')
   +box('강한 호재·악재 공시',st.map(i=>li(BY[i.k]||{k:i.k,n:i.c},pb(i.p,false)+`<small>${fd(i.d)}</small>`)).join(''),'최근 강한 공시가 없어요.');
 }
-function find(v){v=String(v||'').trim();if(!v)return null;const u=v.toUpperCase();return BY[u]||F.find(f=>f.n.toLowerCase().includes(v.toLowerCase()))}
+function find(v){v=String(v||'').trim();if(!v)return null;const u=v.toUpperCase(),l=v.toLowerCase();return BY[u]||F.find(f=>(f.ko&&f.ko.includes(v))||f.n.toLowerCase().includes(l))}
 function card(f,v){
  if(!f){$('card').innerHTML=v?`<p class="mut" style="margin-top:18px">'${esc(v)}'는 스톡시 대상 종목에 없어요. 시총이 1억 달러를 넘었거나, 나스닥 상장 목록에 없거나, 시총 정보가 없을 수 있어요.</p>`:'<p class="mut" style="margin-top:18px">티커나 회사 이름을 넣어 보세요.</p>';return}
  const a=f.acc,fl=(byCik[f.cik]||[]).map(i=>item(i,false)).join('');
@@ -1641,7 +1656,7 @@ function card(f,v){
   ${tl}<div class="mut" style="font-size:12px">칸 색: 초록 진함 = 강한 매집 신호, 초록 테두리 = 매집 신호, 회색 = 큰 체결 적음, 흰색 = 없음 · 오늘 신호 ${f.alday||0}칸</div>
   <table class="tt"><tr><th>시각</th><th>가격</th><th>주수</th></tr>${a.ex.map(x=>`<tr><td>${esc(x[0])}</td><td>${px(x[1])}</td><td>${x[2].toLocaleString()}</td></tr>`).join('')}</table></div>`
   :`<div class="accb none"><b>매집 신호 없음 <span class="mut">(베타)</span></b>${tl}<div class="mut">${ws.length?'확인한 30분 칸에서 큰 정수 체결을 찾지 못했어요.':f.tabs!=null?'오늘 많이 움직인 상위 200개에 들지 않아 확인하지 않았거나, 체결 기록을 받지 못했어요.':'주가 데이터가 없어 확인하지 않았어요.'}</div></div>`;
- $('card').innerHTML=`<div class="card"><div class="ch"><div class="nm">${logo(f).replace('class="lg"','class="lg big2"')}<div><div class="tk2">${esc(f.k)}</div><div class="mut">${esc(f.n)}${f.ind?' · '+esc(f.ind):''}${f.s?` · <b class="dn">나스닥 지정: ${esc(f.s)}</b>`:''}</div></div></div>
+ $('card').innerHTML=`<div class="card"><div class="ch"><div class="nm">${logo(f).replace('class="lg"','class="lg big2"')}<div><div class="tk2">${esc(f.k)}${f.ko?` <span class="ko2">${esc(f.ko)}</span>`:''}</div><div class="mut">${esc(f.n)}${f.ind?' · '+esc(f.ind):''}${f.s?` · <b class="dn">나스닥 지정: ${esc(f.s)}</b>`:''}</div></div></div>
   <div style="text-align:right"><div class="big ${f.tchg>=0?'up':'dn'}">${f.tchg!=null?(f.tchg>=0?'+':'')+f.tchg.toFixed(1)+'%':'–'}</div><div class="mut">${px(f.tpx)} · ${esc(f.tlab||'주가 데이터 없음')}${f.drng!=null&&!D.open?` · 일중 변동폭 ${f.drng.toFixed(0)}%`:''}</div></div></div>
   <div class="mut" style="margin-top:6px">실시간이 아니라 ${esc(D.updated)} (한국 시간) 갱신 기준이에요.</div>
   ${accb}
