@@ -525,6 +525,7 @@ def one_price(ticker, start, end, skip_date=None):
             "sp": [float(f"{c:.4g}") for c in closes], "spd": [pts[-1][0], d0[0]]}
 
 
+BELOW = {}  # 1년치 주가로 센 '$1 미만 연속 거래일' {티커: 일수}
 HIST_Y = "https://api.nasdaq.com/api/quote/{}/historical?assetclass=stocks&fromdate={}&todate={}&limit=300"
 PD_UP, PD_DAYS_UP = 1.5, 3       # 3거래일 안에 +50% 이상 급등
 PD_DOWN, PD_DAYS_DOWN = 0.5, 10  # 그 뒤 10거래일 안에 고점 대비 -50% 이상 급락
@@ -561,6 +562,13 @@ def pump_dumps(ticker):
     if len(pts) < 30:
         return None
     pts = adjust_all(pts)[::-1]  # 오래된 날짜부터
+    b1 = 0  # 지금까지 $1 미만으로 끝난 날이 연속 며칠인지 (병합 후 기준)
+    for x in reversed(pts):
+        if x[1] < 1:
+            b1 += 1
+        else:
+            break
+    BELOW[ticker] = b1
     iso = lambda s: f"{s[6:10]}-{s[0:2]}-{s[3:5]}" if len(s) == 10 and s[2] == "/" else s
     eps, i = [], PD_DAYS_UP
     while i < len(pts):
@@ -581,6 +589,24 @@ def pump_dumps(ticker):
     return eps
 
 
+def below_streak(f, c):
+    """$1 미만 연속 거래일: 최근 21일 종가로 세고, 21일 내내 $1 미만이면 1년치 기록(주 1회)으로 이어 붙여요."""
+    sp = f.get("sp") or []
+    n = 0
+    for x in reversed(sp):
+        if x < 1:
+            n += 1
+        else:
+            break
+    if sp and n == len(sp) and c.get("b1"):
+        try:
+            gap = (datetime.now(KST).date() - datetime.strptime(c["day"], "%Y-%m-%d").date()).days * 5 // 7
+        except Exception:
+            gap = 0
+        n = max(n, c["b1"] + gap)
+    return n
+
+
 def pump_history(firms):
     """1주일에 한 번씩 1년치 주가로 '급등 후 급락' 이력을 새로 찾아 저장하고, 회사에 붙여요."""
     from concurrent.futures import ThreadPoolExecutor
@@ -592,11 +618,15 @@ def pump_history(firms):
     with ThreadPoolExecutor(max_workers=PRICE_WORKERS) as pool:
         for k, eps in zip(todo, pool.map(pump_dumps, todo)):
             if eps is not None:
-                pd[k] = {"day": str(today), "ep": eps}
+                pd[k] = {"day": str(today), "ep": eps, "b1": BELOW.get(k, 0)}
     save_hist(h)
     n = 0
     for f in firms.values():
-        eps = (pd.get(f["k"]) or {}).get("ep")
+        c = pd.get(f["k"]) or {}
+        b1 = below_streak(f, c)
+        if b1:
+            f["b1"] = b1
+        eps = c.get("ep")
         for k in ("pde", "pdn", "pdo"):
             f.pop(k, None)
         if not eps:
@@ -969,6 +999,7 @@ def _meta_one(cik):
         rec = d.get("filings", {}).get("recent", {})
         info.update(offer_history(rec.get("form") or [], rec.get("filingDate") or []))
         info.update(next_report(rec.get("form") or [], rec.get("reportDate") or [], d.get("fiscalYearEnd") or ""))
+        info.update(insiders(rec.get("form") or [], rec.get("filingDate") or []))
         accs = rec.get("accessionNumber", [])
         its = rec.get("items") or [""] * len(accs)
         docs = rec.get("primaryDocument") or [""] * len(accs)
@@ -1020,6 +1051,34 @@ def offer_history(forms, dates):
 def _month_end(y, m):
     nxt = datetime(y + (m == 12), m % 12 + 1, 1)
     return (nxt - timedelta(days=1)).date()
+
+
+def insiders(forms, dates):
+    """내부자·대주주 신고: 144(내부자 매도 예정 신고)·4(내부자 거래) 최근 30일, 13D·13G(5% 이상 지분) 최근 90일"""
+    today = datetime.now(KST).date()
+    n = {"144": 0, "4": 0, "13d": 0, "13g": 0}
+    last144 = ""
+    for fm, d in zip(forms, dates):
+        try:
+            a = (today - datetime.strptime(d, "%Y-%m-%d").date()).days
+        except Exception:
+            continue
+        if a > 90:
+            break  # 최신 공시부터 와요
+        f0 = fm.replace("/A", "")
+        if f0 == "144" and a <= 30:
+            n["144"] += 1
+            last144 = last144 or d
+        elif f0 == "4" and a <= 30:
+            n["4"] += 1
+        elif f0 in ("SC 13D", "SCHEDULE 13D"):
+            n["13d"] += 1
+        elif f0 in ("SC 13G", "SCHEDULE 13G"):
+            n["13g"] += 1
+    out = {k: v for k, v in n.items() if v}
+    if last144:
+        out["l144"] = last144
+    return {"ins": out} if out else {}
 
 
 def next_report(forms, rdates, fye):
@@ -2748,6 +2807,10 @@ function flags(f){const a=[];
  if(f.best!=null&&f.best>=2)a.push(['최근 호재 공시','g']);
  if(f.al>=2)a.push([AL[f.al],'g']);
  if(f.pdn)a.push([`급등 후 급락 ${f.pdn}번 (1년)`,'r']);
+ if(f.b1>=30)a.push([`$1 미만 ${f.b1}거래일 연속`,'r']);
+ if((f.ins||{})['144'])a.push(['내부자 매도 예정 신고','r']);
+ if((f.ins||{})['13d'])a.push(['5% 대주주 신고 (13D)','']);
+ if(f.sh&&f.sh<5e6)a.push(['주식 수 적음','']);
  if(f.rv!=null&&f.rv>=3)a.push([`거래량 평소의 ${f.rv>=10?Math.round(f.rv):f.rv}배`,'']);
  if(f.run!=null&&f.run>=0&&f.run<6)a.push([`현금 약 ${Math.max(1,Math.round(f.run))}개월치`,'r']);
  if(f.s)a.push(['나스닥 지정: '+f.s,'r']);
@@ -2784,6 +2847,17 @@ function scoreView(){const S=D.score;
  <div class="scroll"><table class="sct"><thead><tr><th>신호</th><th>기록</th><th>1일 뒤 평균</th><th>1주 뒤 평균</th><th>1달 뒤 평균</th><th>실제 증자 서류</th></tr></thead><tbody>${rows}</tbody></table></div>
  <h2 style="margin-top:28px">최근 기록</h2>
  <div class="scroll"><table class="sct"><thead><tr><th>날짜</th><th>종목</th><th>신호</th><th>그날 주가</th><th>1일 뒤</th><th>1주 뒤</th><th>1달 뒤</th><th></th></tr></thead><tbody>${rec}</tbody></table></div>`}
+const b10=f=>{const sp=f.sp||[];let n=0;for(let i=sp.length-1;i>=0&&sp[i]<=0.1;i--)n++;return n};
+function pennyBlock(f){const I=f.ins||{},rows=[];
+ if(f.b1){const lv=b10(f)>=10?['r','$0.10 이하로 10거래일 이상 연속: 나스닥 규정상 바로 상장폐지 결정 대상이 될 수 있어요']:f.b1>=30?['r','30거래일 연속 $1 미만이라 나스닥 상장요건 미달 통지 기준을 넘었어요. 보통 180일 안에 회복해야 하고, 주식병합으로 이어지는 경우가 많아요']:f.b1>=20?['','30거래일 연속이 되면 상장요건 미달 통지 기준이에요']:['',''];
+  rows.push(['$1 미만 연속',`약 ${f.b1}거래일`,lv[1],lv[0]])}
+ if(I['144'])rows.push(['내부자 매도 예정 신고 (Form 144)',`최근 30일 ${I['144']}건`,`임원·대주주가 주식을 팔겠다고 신고했어요${I.l144?' (마지막 '+md(I.l144)+')':''}`,'r']);
+ if(I['4'])rows.push(['내부자 거래 신고 (Form 4)',`최근 30일 ${I['4']}건`,'임원·10% 대주주의 매수·매도·보상 신고예요. 사고판 방향은 원문에서 확인하세요','']);
+ if(I['13d']||I['13g'])rows.push(['5% 이상 대주주 신고',`최근 90일 ${[I['13d']?'13D '+I['13d']+'건':'',I['13g']?'13G '+I['13g']+'건':''].filter(Boolean).join(' · ')}`,I['13d']?'13D는 경영에 관여할 수 있는 지분 신고예요':'13G는 단순 투자 목적 지분 신고예요','']);
+ if(f.sh)rows.push(['발행주식 수',nf(f.sh)+'주',(f.sh<5e6?'주식 수가 적어 적은 돈으로도 크게 움직일 수 있어요. ':'')+(f.war?`워런트까지 다 행사되면 약 ${nf(f.sh+f.war)}주 (+${Math.round(f.war/f.sh*100)}%)`:''),f.sh<5e6?'r':'']);
+ if(!rows.length)return '';
+ return `<div class="dzb d1"><div class="dzh"><span class="dzl" style="color:var(--ink)">페니주 체크</span></div>
+  <div class="cg" style="margin:8px 0 4px">${rows.map(([a,b,c,cl])=>`<div><b>${esc(a)}</b><span class="v2 ${cl==='r'?'dn':''}">${esc(b)}</span><div class="mut">${esc(c)}</div></div>`).join('')}</div></div>`}
 function pdBlock(f){if(!f.pdn)return '';
  return `<div class="dzb d${f.pdn>=2?3:2}"><div class="dzh"><span class="dzl">급등 후 급락 이력</span><span class="mut">최근 1년 ${f.pdn}번${f.pdo?` · 그중 ${f.pdo}번은 급등 무렵 증자 서류`:''}</span></div>
   <div class="scroll"><table class="tt" style="margin-top:8px"><tr><th>급등</th><th>고점</th><th>급락</th><th>증자 서류</th></tr>${f.pde.slice().reverse().map(e=>`<tr><td>${esc(md(e.s))}→${esc(md(e.p))} <b class="up">+${e.up}%</b></td><td>${px(e.pk)}</td><td>~${esc(md(e.t))} <b class="dn">${e.dn}%</b></td><td>${e.off?esc(md(e.off)):'<span class="mut">없음</span>'}</td></tr>`).join('')}</table></div>
@@ -2819,6 +2893,9 @@ const TERMS=[
  ['다 갚는 데 걸리는 일수','공매도 잔고 ÷ 하루 평균 거래량. 길수록 공매도가 한꺼번에 되사기(숏 스퀴즈) 어려워요.'],
  ['매집 신호 (베타)','1만 주 이상이면서 천 주 단위로 딱 떨어지는 큰 체결이 30분 안에 반복된 것을 표시해요. 누가 샀는지는 알 수 없어요.'],
  ['프리마켓 · 애프터마켓','미국 정규장(한국 시간 밤 11시 30분~새벽 6시, 서머타임엔 1시간 빠름) 앞뒤의 거래 시간이에요.'],
+ ['$1 미만 연속','나스닥은 종가가 30거래일 연속 $1 미만이면 상장요건 미달 통지를 보내요. 보통 180일 안에 10거래일 연속 $1 이상으로 회복해야 하고, 못 하면 주식병합이나 상장폐지로 이어져요. $0.10 이하가 10거래일 연속이면 바로 상장폐지 결정 대상이에요.'],
+ ['Form 144','회사 임원이나 대주주가 주식을 팔 계획이라고 내는 신고예요. 실제로 판 건 Form 4로 알려요.'],
+ ['13D · 13G','어떤 투자자가 회사 지분 5% 이상을 갖게 되면 내는 신고예요. 13D는 경영 참여 가능, 13G는 단순 투자예요.'],
  ['급등 후 급락 이력','3거래일 안에 +50% 넘게 오른 뒤 10거래일 안에 고점보다 50% 넘게 떨어진 구간이에요. 흔히 \'설거지\'라고 부르는 모양이에요. 고점 무렵 증자 서류가 있었는지도 같이 보여줘요.'],
  ['나스닥 지정','나스닥이 붙이는 상태 표시예요. 보고서 지연, 상장요건 미달 같은 문제가 있으면 표시돼요.'],
 ];
@@ -2853,6 +2930,7 @@ function card(f,v){
    <div class="mut" style="font-size:13px">현금이 얼마나 남았는지, 증자할 수단(선반 등록·증자 서류)이 있는지, 워런트 물량이 많은지를 보고 근거가 여럿 겹친 종목에만 표시해요. 증자를 한다는 예고가 아니에요.</div></div>`
    :spk(f)?`<div class="spk" style="margin-top:14px"><b>급등 중</b> ${spk(f)}</div>`:''}
   ${pdBlock(f)}
+  ${pennyBlock(f)}
   <div class="cg">
    <div><b>PER</b><span class="v2">${x2(f.per,'배')||f.perx||'–'}</span><div class="mut">${f.ni!=null?'순이익 '+(f.ni<0?'-':'')+usd(Math.abs(f.ni))+' · '+ym(f.nid):'데이터 없음'}</div></div>
    <div><b>PBR</b><span class="v2">${x2(f.pbr,'배')||f.pbrx||'–'}</span><div class="mut">${f.eq!=null?'자본 '+(f.eq<0?'-':'')+usd(Math.abs(f.eq))+' · '+ym(f.eqd):'데이터 없음'}</div></div>
