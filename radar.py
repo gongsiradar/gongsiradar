@@ -639,6 +639,50 @@ def below_streak(f, c, key="b1", lim=1.0):
     return n, start
 
 
+SPLITS = "https://api.nasdaq.com/api/calendar/splits?date={}"
+
+
+def split_calendar(h):
+    """nasdaq.com 주식 분할 캘린더로 1년치 주식병합(역분할) 기록을 모아요. 처음엔 하루씩 거슬러 채우고(한 번에 120일),
+    그다음엔 새 날짜만 받아요. {티커: [{d: 시행일, r: 배수}]}"""
+    spl = h.setdefault("spl", {})
+    done = set(h.setdefault("spl_days", []))
+    today = datetime.now(KST).date()
+    want = [today + timedelta(days=k) for k in range(30, -366, -1)]
+    todo = [d for d in want if d.weekday() < 5 and (str(d) not in done or d >= today - timedelta(days=3))][:120]
+    got = 0
+    for d in todo:
+        try:
+            j = json.loads(fetch(SPLITS.format(d), sec=False, timeout=15))
+        except Exception:
+            continue
+        rows = ((j.get("data") or {}).get("rows")) or []
+        for r in rows:
+            sym = str(r.get("symbol", "")).upper()
+            m = re.match(r"\s*([\d.]+)\s*[:\-/]\s*([\d.]+)", str(r.get("ratio", "")))
+            ex = str(r.get("executionDate") or r.get("payableDate") or "")
+            mm = re.match(r"(\d{2})/(\d{2})/(\d{4})", ex)
+            if not (sym and m and mm):
+                continue
+            a, b = float(m.group(1)), float(m.group(2))
+            if a >= b:  # 1:20처럼 앞이 작아야 주식병합(역분할)
+                continue
+            iso = f"{mm.group(3)}-{mm.group(1)}-{mm.group(2)}"
+            lst = spl.setdefault(sym, [])
+            if not any(x["d"] == iso for x in lst):
+                lst.append({"d": iso, "r": round(b / a)})
+                got += 1
+        done.add(str(d))
+    cut = str(today - timedelta(days=400))
+    h["spl_days"] = sorted(x for x in done if x >= cut)
+    for k in list(spl):
+        spl[k] = [x for x in spl[k] if x["d"] >= cut]
+        if not spl[k]:
+            del spl[k]
+    print(f"    주식 분할 캘린더 {len(todo)}일 확인 · 새 주식병합 {got}건 · 기록 {sum(len(v) for v in spl.values())}건")
+    return spl
+
+
 def pump_history(firms):
     """1주일에 한 번씩 1년치 주가로 '급등 후 급락' 이력을 새로 찾아 저장하고, 회사에 붙여요."""
     from concurrent.futures import ThreadPoolExecutor
@@ -652,8 +696,9 @@ def pump_history(firms):
         for k, eps in zip(todo, pool.map(pump_dumps, todo)):
             if eps is not None:
                 pd[k] = dict({"day": str(today), "ep": eps}, **BELOW.get(k, {}))
+    spl = split_calendar(h)
     save_hist(h)
-    n = 0
+    cnt = 0
     for f in firms.values():
         c = pd.get(f["k"]) or {}
         for key, lim in (("b1", 1.0), ("b01", 0.1)):
@@ -663,8 +708,12 @@ def pump_history(firms):
             if n:
                 f[key], f[key + "s"] = n, start
         f.pop("rsy", None)
-        if c.get("rsy"):
-            f["rsy"] = c["rsy"]
+        rs = {x["d"]: x for x in (c.get("rsy") or [])}  # 가격 기록에서 찾은 병합 + nasdaq 분할 캘린더
+        for x in spl.get(f["k"], []):
+            if x["d"] <= str(today) and not any(abs((datetime.strptime(x["d"], "%Y-%m-%d") - datetime.strptime(d, "%Y-%m-%d")).days) <= 5 for d in rs):
+                rs[x["d"]] = x
+        if rs:
+            f["rsy"] = sorted(rs.values(), key=lambda x: x["d"])
         eps = c.get("ep")
         for k in ("pde", "pdn", "pdo"):
             f.pop(k, None)
@@ -678,8 +727,8 @@ def pump_history(firms):
             if hit:
                 e["off"] = hit[0]
         f["pde"], f["pdn"], f["pdo"] = eps[-5:], len(eps), sum(1 for e in eps if e.get("off"))
-        n += 1
-    print(f"    1년치 주가 새로 받음 {len(todo)}곳 · 급등 후 급락 이력 있는 종목 {n}곳")
+        cnt += 1
+    print(f"    1년치 주가 새로 받음 {len(todo)}곳 · 급등 후 급락 이력 있는 종목 {cnt}곳 · 최근 1년 주식병합 {sum(1 for f in firms.values() if f.get('rsy'))}곳")
 
 
 def set_volume(f, is_open):
@@ -2142,6 +2191,9 @@ def track(data, mode):
     old = (now - timedelta(days=30)).strftime("%Y-%m-%d")
     h["cal"] = {k: e for k, e in cal.items() if e["d"] >= old}
     extra = list(data.get("earn") or []) + list(data.get("bio") or [])  # 실적 발표·바이오 일정 (전체 갱신 때 새로 받아요)
+    for k, lst in (h.get("spl") or {}).items():  # nasdaq 분할 캘린더의 다가오는 주식병합
+        if k in F:
+            extra += [{"k": k, "t": "rs", "d": x["d"], "x": f"{x['r']}:1", "src": "nasdaq 분할 캘린더"} for x in lst if x["d"] >= today]
     soon = (now + timedelta(days=60)).strftime("%Y-%m-%d")
     for f in data["firms"]:  # 정기보고서 마감일 (추정)
         r = f.get("nxr")
