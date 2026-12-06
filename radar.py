@@ -2313,12 +2313,6 @@ def main():
         except Exception as e:
             print("    ※ Reg SHO 오류:", e)
         halts = trade_halts(tick) or []
-        for u in ("https://api.nasdaq.com/api/marketmovers?assetclass=stocks&exchangestatus=premarket&limit=5",
-                  "https://api.nasdaq.com/api/quote/AAPL/extended-trading?markettype=pre&assetclass=stocks&time=0"):
-            try:  # 프리마켓 데이터가 있는지 알아보는 진단 (나중에 지울 거예요)
-                print("    진단:", u.split("/api/")[1][:40], fetch(u, sec=False, timeout=15)[:300].replace("\n", " "))
-            except Exception as e:
-                print("    진단 실패:", u.split("/api/")[1][:40], e)
     except Exception as e:
         print("오류가 났어요:", e)
         sys.exit(1)
@@ -2810,6 +2804,47 @@ def fast_filings(data):
     return len(rows)
 
 
+EXT = "https://api.nasdaq.com/api/quote/{}/extended-trading?markettype={}&assetclass=stocks&time=0"
+EXT_TOP = 250  # 장 밖 시간에 확인할 종목 수 (전날 거래대금 상위)
+
+
+def ext_session():
+    """지금이 프리마켓(pre)·애프터마켓(post)인지 (미국 동부 평일 4:00~9:30, 16:00~20:00)"""
+    t = et_now()
+    if t.weekday() >= 5:
+        return None
+    hm = (t.hour, t.minute)
+    return "pre" if (4, 0) <= hm < (9, 30) else "post" if (16, 0) <= hm < (20, 0) else None
+
+
+def ext_quotes(firms, kind):
+    """프리·애프터마켓 마지막 체결가·거래량을 전날 거래대금 상위 종목만 받아요. f['ext'] = {s, px, chg, v, at}"""
+    from concurrent.futures import ThreadPoolExecutor
+    cand = sorted(firms.values(), key=lambda f: -(f.get("tvl") or 0))[:EXT_TOP]
+
+    def one(f):
+        try:
+            d = json.loads(fetch(EXT.format(f["k"], kind), sec=False, timeout=12)).get("data") or {}
+            row = ((d.get("infoTable") or {}).get("rows") or [{}])[0]
+            px = _pf(str(row.get("consolidated") or "").replace("$", "").replace(",", ""))
+            prev = _pf(re.sub(r"[^\d.]", "", str(d.get("previousInfo") or "")))
+            vol = _pf(str(row.get("volume") or "").replace(",", ""))
+            if px and prev:
+                return f, {"s": kind, "px": px, "chg": round((px / prev - 1) * 100, 1), "v": int(vol or 0),
+                           "at": datetime.now(KST).strftime("%H:%M")}
+        except Exception:
+            pass
+        return f, None
+    n = 0
+    with ThreadPoolExecutor(max_workers=PRICE_WORKERS) as pool:
+        for f, r in pool.map(one, cand):
+            if r:
+                f["ext"] = r
+                n += 1
+    print(f"    {'프리마켓' if kind == 'pre' else '애프터마켓'} 시세 {n}/{len(cand)}곳")
+    return n
+
+
 BRIEF_HOUR = 7  # 한국 시간 아침 7시대 첫 30분 갱신 때 브리핑을 만들어요 (미국 장 마감 뒤)
 
 
@@ -2881,15 +2916,26 @@ def quick(out):
     except Exception as e:
         print("    ※ 새 공시 확인 오류:", e)
         nf = 0
+    ext = ext_session()
+    ne = 0
+    if ext:
+        try:
+            ne = ext_quotes(firms, ext)
+        except Exception as e:
+            print("    ※ 장 밖 시세 오류:", e)
+    if is_open:
+        for f in firms.values():
+            f.pop("ext", None)  # 정규장이 열리면 프리마켓 값은 지워요
     now_k = datetime.now(KST)
     want_brief = now_k.hour == BRIEF_HOUR and (data.get("brief") or {}).get("day") != str(now_k.date()) and now_k.weekday() <= 5
-    if not is_open and not nf and not want_brief:
+    if not is_open and not nf and not want_brief and not ne:
         print("장중이 아니고 새 공시도 없어서 이번 갱신은 사이트를 그대로 둬요")
         return True
     for f in firms.values():
         f["dz"], f["dl"], f["dr"] = dilution(f)
     data["updated"] = datetime.now(KST).strftime("%Y.%m.%d %H:%M")
     data["open"] = is_open
+    data["ext"] = ext if ne else None
     data["etk"] = etk()
     if is_open:
         data["quick"] = b[-1] if b else ""
@@ -3358,7 +3404,9 @@ function briefView(){const B=D.brief;if(!B){$('brief').innerHTML='';return}
  </div></div>`}
 function home(){briefView();
  $('upd').textContent=`갱신 ${D.updated} (한국 시간) · 주가 ${D.open?'미국 장중':'본장 종가'} 기준`;
- const mv=F.filter(f=>f.tchg!=null).sort((a,b)=>mvDir==='up'?b.tchg-a.tchg:a.tchg-b.tchg).slice(0,6);
+ const exl=D.ext?F.filter(f=>f.ext&&f.ext.s===D.ext):[];
+ const mv=mvDir==='ext'?exl.sort((a,b)=>b.ext.chg-a.ext.chg).slice(0,6):F.filter(f=>f.tchg!=null).sort((a,b)=>mvDir==='up'?b.tchg-a.tchg:a.tchg-b.tchg).slice(0,6);
+ const exN=D.ext==='pre'?'프리':'애프터';
  const vo=F.filter(f=>f.tv).sort((a,b)=>b.tv-a.tv).slice(0,6);
  const vl=F.filter(f=>f.tvl).sort((a,b)=>b.tvl-a.tvl).slice(0,6);
  const rk=F.filter(f=>bad(f)||shorty(f)||pumpy(f)||dly(f)).sort((a,b)=>(bad(b)+shorty(b)+pumpy(b)+dly(b))-(bad(a)+shorty(a)+pumpy(a)+dly(a))||(a.worst||0)-(b.worst||0)||(b.sipct||0)-(a.sipct||0)).slice(0,6);
@@ -3367,7 +3415,7 @@ function home(){briefView();
  const st=D.items.filter(i=>i.p!=null&&Math.abs(i.p)>=2&&i.sm).slice(0,6);
  const box=(t,list,empty)=>`<div class="sec"><h2>${t}</h2><ol>${list||`<li class="mut">${empty}</li>`}</ol></div>`;
  const vt=D.open?'장중 지금까지':'마지막 거래일';
- $('hl').innerHTML=box(`오늘 많이 ${mvDir==='up'?'오른':'내린'} 종목 <span style="float:right"><button class="chip" data-mv="up" aria-pressed="${mvDir==='up'}" style="min-height:30px;padding:3px 9px">상승</button> <button class="chip" data-mv="dn" aria-pressed="${mvDir==='dn'}" style="min-height:30px;padding:3px 9px">하락</button></span>`,mv.map(f=>li(f,chg(f)+`<small>${esc(f.tlab||'')}</small>`)).join(''),'주가 데이터가 없어요.')
+ $('hl').innerHTML=box(`${mvDir==='ext'?exN+'마켓 많이 오른 종목':`오늘 많이 ${mvDir==='up'?'오른':'내린'} 종목`} <span style="display:flex;gap:4px;margin-top:6px"><button class="chip" data-mv="up" aria-pressed="${mvDir==='up'}" style="min-height:30px;padding:3px 9px">상승</button> <button class="chip" data-mv="dn" aria-pressed="${mvDir==='dn'}" style="min-height:30px;padding:3px 9px">하락</button>${exl.length?` <button class="chip" data-mv="ext" aria-pressed="${mvDir==='ext'}" style="min-height:30px;padding:3px 9px">${exN}</button>`:''}</span>`,mv.map(f=>mvDir==='ext'?li(f,`<b class="${f.ext.chg>=0?'up':'dn'}">${f.ext.chg>=0?'+':''}${f.ext.chg}%</b><small>${px(f.ext.px)} · ${nf(f.ext.v)}주 · ${esc(f.ext.at)}</small>`):li(f,chg(f)+`<small>${esc(f.tlab||'')}</small>`)).join(''),'주가 데이터가 없어요.')
   +box(`거래량 많은 종목 <small class="mut">${vt}</small>`,vo.map(f=>li(f,`<b>${nf(f.tv)}주</b><small>${f.rv?`평소의 ${f.rv>=10?Math.round(f.rv):f.rv}배 · `:''}${chg(f)||''}</small>`)).join(''),'거래량 데이터가 없어요.')
   +box('위험 주식 <small class="mut">악재·공매도·급락·상폐 위험</small>',rk.map(f=>li(f,`${bad(f)?'<span class="pb p1">악재</span>':''}${shorty(f)?'<span class="pb p1">공매도 많음</span>':''}${pumpy(f)?'<span class="pb p1">급락 이력</span>':''}${dly(f)?'<span class="pb p1">상폐 위험</span>':''}<small>${f.sipct!=null?'공매도 잔고 '+f.sipct.toFixed(0)+'%':''}</small>`)).join(''),'해당 종목이 없어요.')
   +box(`거래대금 많은 종목 <small class="mut">${vt}</small>`,vl.map(f=>li(f,`<b>${usd(f.tvl)}</b><small>${chg(f)||''}</small>`)).join(''),'거래대금 데이터가 없어요.')
@@ -3392,6 +3440,7 @@ function flags(f){const a=[];
  if(f.best!=null&&f.best>=2)a.push(['최근 호재 공시','g']);
  if(f.al>=2)a.push([AL[f.al],'g']);
  if(f.pdn)a.push([`급등 후 급락 ${f.pdn}번 (1년)`,'r']);
+ if(f.ext&&D.ext===f.ext.s)a.push([`${f.ext.s==='pre'?'프리':'애프터'}마켓 ${f.ext.chg>=0?'+':''}${f.ext.chg}% (${f.ext.at})`,f.ext.chg>=0?'g':'r']);
  const H=haltOf(f.k);if(H.length&&!H[0].res)a.push([`거래 정지 중 · ${H[0].r}`,'r']);else if(H.length)a.push([`최근 거래 정지 ${H.length}번`,'']);
  if(f.sho)a.push([`Reg SHO 지정 ${f.sho.n}일째`,'r']);
  if(delistHi(f))a.push(['상장폐지 위험 높음','r']);
