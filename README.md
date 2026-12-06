@@ -24,7 +24,22 @@
 6. **Actions** 탭 → **스톡시 업데이트** → **Run workflow** → 초록색 버튼
 7. 10분쯤 뒤 초록 체크가 뜨면 완료. 주소는 `https://내아이디.github.io/gongsiradar/`
 
-이후에는 한국 시간 화~토 새벽 0시 47분·3시 47분(미국 장중)과 오후 3시 17분(본장 종가 뒤)에 자동으로 갱신돼요.
+이후에는 한국 시간 화~토 오후 3시 17분(본장 종가 뒤)에 전체 갱신, 미국 장중에는 30분마다 가격·매집 신호 갱신이 자동으로 돌아가요.
+
+## 사이트를 닫아도 오는 알림 켜기 (OneSignal, 무료)
+
+1. onesignal.com 가입 (이용약관상 나이 조건이 있으면 부모님 계정으로) → **New App/Website** → 이름 `스톡시` → **Web** 선택
+2. **Typical Site**를 고르고 Site Name `스톡시`, Site URL `https://gongsiradar.github.io` (뒤에 `/gongsiradar`는 빼요)
+3. Auto Resubscribe 켜기, Default Icon은 비워 둬도 돼요 → 저장. 코드 붙여넣기 화면은 건너뛰어도 돼요(이미 들어 있어요)
+4. **Settings → Keys & IDs**에서 두 값을 복사해 GitHub Secrets에 넣기
+   - Name `ONESIGNAL_APP_ID` = App ID
+   - Name `ONESIGNAL_KEY` = **Add Key**로 만든 REST API 키 (`os_v2_`로 시작)
+5. Actions에서 **Run workflow** 한 번 → 사이트 메뉴에 **알림**이 켜져요
+
+- 관심 종목(최대 5개): 호재·악재 이상 공시는 하루 1번, 매집 신호는 장중 30분마다
+- 모아 받기: 강한 호재·악재 공시 요약(하루 1번), 매집 신호 요약(30분마다)
+- 아이폰은 사파리에서 **공유 → 홈 화면에 추가**한 뒤 그 아이콘으로 열어야 받을 수 있어요 (iOS 16.4 이상)
+- 알림을 처음 켠 날은 이미 지난 공시로 알림이 쏟아지지 않게 기록만 하고, 다음 날부터 새 공시를 보내요
 
 ## 실패했을 때
 

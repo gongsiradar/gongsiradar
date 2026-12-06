@@ -33,6 +33,12 @@ VOL_HI = 10                # 오늘 등락률이 ±이 % 이상이면 강조
 SITE = "스톡시"            # 사이트 공식 이름
 PRO_PRICE = "월 4,900원"   # Pro 안내에 보여줄 가격 (예정)
 PRO_URL = ""               # 결제·신청 페이지 주소. 비워 두면 Pro 버튼이 "준비 중"으로 보여요
+# 사이트를 닫아도 오는 알림(웹 푸시). OneSignal 앱 ID와 키를 GitHub Secrets에 넣으면 켜져요. 없으면 알림 버튼이 안 보여요
+PUSH_APP = os.environ.get("ONESIGNAL_APP_ID", "").strip()
+PUSH_KEY = os.environ.get("ONESIGNAL_KEY", "").strip()
+PUSH_WATCH = 5             # 관심 종목 최대 개수 (OneSignal 무료 요금제는 사람마다 이름표 6개까지라 5개 + 설정 1개)
+PUSH_MIN = 2               # 관심 종목 알림: 호재·악재 강도 ±2(호재·악재) 이상
+PUSH_ALL = 3               # '강한 공시 모아 받기' 알림: ±3(강한 호재·강한 악재)만
 FX = {"USD": 1.0, "CNY": 7.1, "HKD": 7.8}  # 달러 환산용 대략 환율 (1달러 = ?)
 # 화면에서 빨갛게 강조할 기준 (투자 판단 기준이 아니에요)
 LOW_RUNWAY, HIGH_WARRANT, HIGH_SHORT = 6, 20, 50
@@ -1256,10 +1262,100 @@ def main():
         print("오류가 났어요:", e)
         sys.exit(1)
     data = build(firms, filings, meta, texts, sdays, si_date)
+    if PUSH_APP and PUSH_KEY:
+        push_events(data, load_base(a.out), "filings")
     path = write_site(data, a.out)
     print(f"완료: 기업 {len(firms):,}곳, 공시 {len(data['items']):,}건")
     report(data)
     print("열기:", path)
+
+
+def site_url():
+    repo = os.environ.get("GITHUB_REPOSITORY", "")
+    if "/" in repo:
+        owner, name = repo.split("/", 1)
+        return f"https://{owner.lower()}.github.io/{name}/"
+    return ""
+
+
+def push_send(title, body, filters, url):
+    """OneSignal로 알림 1건을 보내요. 받을 사람이 없으면 OneSignal이 그냥 0명이라고 알려줘요."""
+    if not (PUSH_APP and PUSH_KEY) or not filters:
+        return 0
+    auth = ("Key " if PUSH_KEY.startswith("os_v2") else "Basic ") + PUSH_KEY
+    msg = {"app_id": PUSH_APP, "target_channel": "push", "filters": filters,
+           "headings": {"en": title}, "contents": {"en": body}, "url": url}
+    req = urllib.request.Request("https://api.onesignal.com/notifications", data=json.dumps(msg).encode(),
+                                 headers={"Content-Type": "application/json; charset=utf-8", "Authorization": auth})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            res = json.loads(r.read().decode() or "{}")
+    except Exception as e:
+        print("    ※ 알림 보내기 실패:", getattr(e, "code", ""), e)
+        return 0
+    return 1 if res.get("id") else 0
+
+
+def _or(conds):
+    out = []
+    for c in conds:
+        if out:
+            out.append({"operator": "OR"})
+        out.append(c)
+    return out
+
+
+def watchers(k):
+    """관심 종목에 k를 넣은 사람 (이름표 w1~w5 중 하나가 k)"""
+    return _or([{"field": "tag", "key": f"w{i}", "relation": "=", "value": k} for i in range(1, PUSH_WATCH + 1)])
+
+
+def opt(flag):
+    """설정 이름표 o 에 flag(s=강한 공시, a=매집)가 들어 있는 사람"""
+    return _or([{"field": "tag", "key": "o", "relation": "=", "value": v} for v in ("s", "a", "sa") if flag in v])
+
+
+def push_events(data, base, kind):
+    """새로 생긴 일(강한 공시, 매집 신호)만 골라 알림을 보내고, 보낸 기록을 data['pushed']에 남겨요."""
+    if not (PUSH_APP and PUSH_KEY):
+        return
+    old = (base or {}).get("pushed")
+    sent = set(old or [])
+    url = site_url()
+    n = 0
+    if kind == "filings":
+        new = [i for i in data["items"] if i.get("p") is not None and abs(i["p"]) >= PUSH_MIN and i["a"] not in sent]
+        if old is None:  # 알림을 처음 켠 날은 이미 지난 공시로 알림 폭탄이 가지 않게 기록만 해요
+            new = []
+        PL = {-3: "강한 악재", -2: "악재", 2: "호재", 3: "강한 호재"}
+        names = {f["k"]: f.get("ko") or f["n"] for f in data["firms"]}
+        for i in new:
+            line = i["sm"] or i.get("e") or i["t"]
+            n += push_send(f"{i['k']} {names.get(i['k'], '')} · {PL[i['p']]} 공시", line[:150], watchers(i["k"]), f"{url}#s-{i['k']}")
+        big = [i for i in new if abs(i["p"]) >= PUSH_ALL]
+        if big:
+            body = " · ".join(f"{i['k']} {PL[i['p']]}" for i in big[:8]) + (f" 외 {len(big) - 8}건" if len(big) > 8 else "")
+            n += push_send(f"오늘 강한 공시 {len(big)}건", body, opt("s"), f"{url}#news")
+        sent |= {i["a"] for i in data["items"]}
+        keep = {i["a"] for i in data["items"]}
+        sent = {x for x in sent if x in keep or x.startswith("acc:")}
+    else:
+        day = session_day()
+        hits = [f for f in data["firms"] if f.get("al", 0) >= 2 and f.get("accd") == day and f.get("acc")]
+        new = [f for f in hits if f"acc:{day}:{f['acc']['w']}:{f['k']}" not in sent]
+        AL = {2: "매집 신호", 3: "강한 매집 신호"}
+        for f in new:
+            a = f["acc"]
+            n += push_send(f"{f['k']} {f.get('ko') or f['n']} · {AL[f['al']]}",
+                           f"미국 동부 {a['w']}부터 30분 동안 1만 주 이상 딱 떨어지는 체결 {a['n']}건 (참고용 베타 신호)",
+                           watchers(f["k"]), f"{url}#s-{f['k']}")
+        if new:
+            body = " · ".join(f"{f['k']} {AL[f['al']]}" for f in new[:8]) + (f" 외 {len(new) - 8}곳" if len(new) > 8 else "")
+            n += push_send(f"지난 30분 매집 신호 {len(new)}곳", body, opt("a"), f"{url}#home")
+        sent |= {f"acc:{day}:{f['acc']['w']}:{f['k']}" for f in new}
+        sent = {x for x in sent if not x.startswith("acc:") or x.startswith(f"acc:{day}:")}
+    data["pushed"] = sorted(sent)
+    print(f"    알림 {n}건 보냄 (새 일 {len(new)}건)")
 
 
 def carry_acc(firms, out):
@@ -1300,6 +1396,8 @@ def add_ko(firms):
 def write_site(data, out):
     folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), out)
     os.makedirs(folder, exist_ok=True)
+    data["push"] = {"app": PUSH_APP, "max": PUSH_WATCH} if PUSH_APP else None
+    pwa(folder)
     js = json.dumps(data, ensure_ascii=False)
     with open(os.path.join(folder, "data.json"), "w", encoding="utf-8") as f:
         f.write(js)  # 30분 갱신 때 이 파일을 불러와서 가격·매집 신호만 바꿔요
@@ -1307,6 +1405,23 @@ def write_site(data, out):
     with open(path, "w", encoding="utf-8") as f:
         f.write(TEMPLATE.replace("__DATA__", js.replace("</", "<\\/")))
     return path
+
+
+def pwa(folder):
+    """홈 화면에 추가(아이폰 알림에 필요)와 알림용 서비스 워커 파일"""
+    import shutil
+    here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
+    for name in ("icon-180.png", "icon-192.png", "icon-512.png"):
+        if os.path.exists(os.path.join(here, name)):
+            shutil.copy(os.path.join(here, name), os.path.join(folder, name))
+    man = {"name": SITE, "short_name": SITE, "start_url": "./", "scope": "./", "display": "standalone",
+           "background_color": "#111111", "theme_color": "#111111", "lang": "ko",
+           "icons": [{"src": "icon-192.png", "sizes": "192x192", "type": "image/png"},
+                     {"src": "icon-512.png", "sizes": "512x512", "type": "image/png"}]}
+    with open(os.path.join(folder, "manifest.json"), "w", encoding="utf-8") as f:
+        json.dump(man, f, ensure_ascii=False)
+    with open(os.path.join(folder, "OneSignalSDKWorker.js"), "w", encoding="utf-8") as f:
+        f.write('importScripts("https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.sw.js");\n')
 
 
 def load_base(out):
@@ -1350,6 +1465,7 @@ def quick(out):
     data["updated"] = datetime.now(KST).strftime("%Y.%m.%d %H:%M")
     data["open"] = True
     data["quick"] = b[-1] if b else ""
+    push_events(data, data, "acc")
     path = write_site(data, out)
     report_acc(data)
     print("30분 갱신 완료:", path)
@@ -1360,6 +1476,8 @@ TEMPLATE = r"""<!doctype html>
 <html lang="ko"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>스톡시</title>
+<link rel="manifest" href="manifest.json"><link rel="apple-touch-icon" href="icon-180.png">
+<meta name="theme-color" content="#111111"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="스톡시">
 <meta name="description" content="스톡시: 시가총액 1억 달러 미만 나스닥 기업의 공시 요약, 호재·악재, 오늘 변동, 공매도, 워런트를 한국어로 정리해요.">
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@112,800&family=Noto+Sans+KR:wght@400;600;800&display=swap" rel="stylesheet">
 <style>
@@ -1441,6 +1559,13 @@ td.sum{max-width:20em}
 .pb2[aria-disabled=true]{background:var(--soft);color:var(--mut);cursor:default}
 nav.mn{display:flex;gap:4px;flex-wrap:wrap}nav.mn a{color:var(--ink);text-decoration:none;font-weight:600;font-size:15px;padding:7px 11px;border-bottom:3px solid transparent}
 nav.mn a[aria-current=page]{border-color:var(--red)}nav.mn a.pro-l{border:0;color:#fff;padding:7px 12px}
+.wb{margin-top:10px}.wb[aria-pressed=true]{background:var(--red);border-color:var(--red);color:#fff}
+.alp{display:grid;grid-template-columns:minmax(0,1fr);gap:24px;margin-top:8px}@media(min-width:900px){.alp{grid-template-columns:minmax(0,6fr) minmax(0,5fr)}}
+.alst{font:800 20px "Noto Sans KR",system-ui,sans-serif;margin:0 0 10px}.alst.on{color:var(--pos)}
+.wl{list-style:none;padding:0;margin:0}.wl li{display:flex;justify-content:space-between;align-items:center;gap:10px;border-bottom:1px solid var(--line);padding:8px 0}
+.ios{background:var(--soft);padding:14px 16px;margin:12px 0}.ios ol{margin:6px 0 0;padding-left:1.3em}
+.amsg{min-height:1.5em;color:var(--red);font-weight:600;margin:10px 0 0}
+@media(max-width:480px){nav.mn{gap:0}nav.mn a{padding:7px 7px;font-size:14px}}
 .hd2{display:flex;justify-content:space-between;align-items:center;gap:10px 18px;flex-wrap:wrap}
 .hero{display:grid;grid-template-columns:minmax(0,1fr);gap:28px;align-items:end}@media(min-width:960px){.hero{grid-template-columns:minmax(0,6fr) minmax(0,5fr)}}
 .hero h1{font-size:clamp(34px,5vw,56px);margin-bottom:12px}.lead{font-size:17px;max-width:38em;margin:0 0 18px}
@@ -1467,7 +1592,7 @@ nav.mn a[aria-current=page]{border-color:var(--red)}nav.mn a.pro-l{border:0;colo
 footer{background:var(--ink);color:var(--bg)}footer p{margin:0 0 8px;font-size:14px;max-width:80ch}
 </style></head><body>
 <header class="band"><div class="wrap hd2"><a class="logo" href="#home" style="color:inherit;text-decoration:none">스톡<b>시</b></a>
-<nav class="mn" id="nav"><a href="#home">홈</a><a href="#search">종목 검색</a><a href="#list">전체 종목</a><a href="#news">공시 요약</a><a class="pro-l" href="#pro">Pro</a></nav></div></header>
+<nav class="mn" id="nav"><a href="#home">홈</a><a href="#search">종목 검색</a><a href="#list">전체 종목</a><a href="#news">공시 요약</a><a href="#alert">알림</a><a class="pro-l" href="#pro">Pro</a></nav></div></header>
 <main class="band"><div class="wrap">
 <section data-v="home" hidden>
  <div class="hero">
@@ -1512,6 +1637,11 @@ footer{background:var(--ink);color:var(--bg)}footer p{margin:0 0 8px;font-size:1
 <section data-v="news" hidden><div class="sec"><h1 style="margin-bottom:10px">최근 공시 요약</h1>
  <div class="ctl" style="margin:4px 0 6px" id="ff"></div>
  <ul class="fl feed" id="feed"></ul></div></section>
+<section data-v="alert" hidden>
+ <h1>알림</h1>
+ <p class="lead">사이트를 닫아도 휴대폰과 컴퓨터로 알림이 와요. 관심 종목은 종목 검색 카드의 <b>관심 종목 알림</b> 버튼으로 넣을 수 있어요.</p>
+ <div id="alv"></div>
+</section>
 <section data-v="pro" hidden><div class="pro sec" style="margin-top:0"><div class="pg2">
  <div><h2>스톡시 Pro</h2><p class="mut" style="margin:0 0 10px">무료 화면은 그대로 쓸 수 있어요. Pro는 놓치기 쉬운 공시를 먼저 알려주는 기능이에요.</p>
  <ul class="pl"><li>관심종목에 새 공시가 뜨면 텔레그램으로 바로 알림</li><li>강한 악재·강한 호재가 나온 종목 즉시 알림</li><li>미국 장중 더 자주 갱신</li><li>종목별 공매도 잔고·호재·악재 이력 그래프</li></ul></div>
@@ -1630,6 +1760,58 @@ $('pg').addEventListener('click',e=>{const b=e.target.closest('[data-p]');if(b){
 const tog=e=>{const tr=e.target.closest('tr.r');if(!tr||e.target.closest('a'))return;open=open===tr.dataset.c?null:tr.dataset.c;table()};
 $('tb').addEventListener('click',tog);$('tb').addEventListener('keydown',e=>{if(e.key==='Enter')tog(e)});
 const BY={};F.forEach(f=>BY[f.k]=f);
+const P=D.push;let OS=null,ready=false,watch=[],opt='';
+const ls=(k,v)=>{try{if(v===undefined)return localStorage.getItem(k);localStorage.setItem(k,v)}catch(e){return null}};
+try{const x=JSON.parse(ls('sx_alert')||'{}');watch=(x.w||[]).filter(k=>BY[k]);opt=x.o||''}catch(e){}
+const iOS=/iP(hone|ad|od)/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+const solo=()=>navigator.standalone===true||matchMedia('(display-mode: standalone)').matches;
+const can=()=>'Notification' in window&&'serviceWorker' in navigator;
+const perm=()=>can()&&Notification.permission==='granted'&&(!OS||OS.User.PushSubscription.optedIn!==false);
+const say=(id,t)=>{const m=$(id);if(m)m.textContent=t};
+if(P&&can()){
+ window.OneSignalDeferred=window.OneSignalDeferred||[];
+ const sc=document.createElement('script');sc.src='https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js';sc.defer=true;document.head.appendChild(sc);
+ const base=location.pathname.replace(/[^/]*$/,'');
+ OneSignalDeferred.push(async O=>{try{
+  await O.init({appId:P.app,serviceWorkerPath:base.slice(1)+'OneSignalSDKWorker.js',serviceWorkerParam:{scope:base},notifyButton:{enable:false}});
+  OS=O;ready=true;
+  const t=await O.User.getTags();
+  if(t&&Object.keys(t).length){watch=[];for(let i=1;i<=P.max;i++)if(t['w'+i]&&BY[t['w'+i]])watch.push(t['w'+i]);opt=t.o||'';keep()}
+  O.User.PushSubscription.addEventListener('change',()=>alertView());
+ }catch(e){console.log('push init',e)}alertView()});
+}
+function keep(){ls('sx_alert',JSON.stringify({w:watch,o:opt}))}
+async function turnOn(mid){
+ if(!P){say(mid,'알림 기능은 아직 준비 중이에요.');return false}
+ if(iOS&&!solo()){say(mid,'아이폰은 먼저 스톡시를 홈 화면에 추가하고, 홈 화면 아이콘으로 열어야 알림을 받을 수 있어요.');location.hash='alert';return false}
+ if(!can()){say(mid,'이 브라우저는 알림을 지원하지 않아요. 크롬이나 사파리 최신 버전에서 열어 주세요.');return false}
+ if(!ready){say(mid,'알림 기능을 불러오는 중이에요. 잠시 뒤 다시 눌러 주세요.');return false}
+ try{await OS.Notifications.requestPermission();if(!OS.User.PushSubscription.optedIn)await OS.User.PushSubscription.optIn()}catch(e){}
+ if(Notification.permission!=='granted'){say(mid,Notification.permission==='denied'?'알림이 차단돼 있어요. 주소창 왼쪽 자물쇠(사이트 설정)에서 알림을 허용으로 바꿔 주세요.':'알림 허용을 눌러야 받을 수 있어요.');return false}
+ say(mid,'');return true}
+async function save(){keep();if(!OS)return;const t={},rm=[];
+ for(let i=1;i<=P.max;i++){if(watch[i-1])t['w'+i]=watch[i-1];else rm.push('w'+i)}
+ if(opt)t.o=opt;else rm.push('o');
+ try{if(Object.keys(t).length)await OS.User.addTags(t);if(rm.length)await OS.User.removeTags(rm)}catch(e){console.log('tags',e)}}
+async function toggleW(k,mid){
+ if(watch.includes(k)){watch=watch.filter(x=>x!==k);await save();say(mid,`${k} 알림을 껐어요.`);return}
+ if(watch.length>=P.max){say(mid,`관심 종목은 ${P.max}개까지예요. 알림 메뉴에서 하나를 빼 주세요.`);return}
+ if(!await turnOn(mid))return;
+ watch.push(k);await save();say(mid,`${k}에 호재·악재 이상 공시나 매집 신호가 뜨면 알려 드릴게요.`)}
+function alertView(){
+ const on=P&&perm();
+ const iosBox=iOS&&!solo()?`<div class="ios"><b>아이폰·아이패드는 이렇게 해 주세요 (iOS 16.4 이상)</b><ol><li>사파리 아래쪽 <b>공유</b> 버튼(네모에 화살표)을 눌러요.</li><li><b>홈 화면에 추가</b>를 눌러요.</li><li>홈 화면에 생긴 <b>스톡시</b> 아이콘으로 열고, 이 화면에서 알림 켜기를 눌러요.</li></ol></div>`:'';
+ const wl=watch.length?`<ul class="wl">${watch.map(k=>{const f=BY[k];return `<li><span><a href="#s-${esc(k)}"><b class="f">${esc(k)}</b></a> <span class="mut">${esc(f.ko||f.n)}</span></span><button class="chip" data-rm="${esc(k)}">빼기</button></li>`}).join('')}</ul>`:'<p class="mut">아직 없어요. 종목 검색에서 종목을 찾고 <b>☆ 관심 종목 알림</b>을 눌러 보세요.</p>';
+ $('alv').innerHTML=!P?'<div class="sec"><h2>준비 중이에요</h2><p class="mut">알림 서버 연결을 마치면 이 화면에서 켤 수 있어요.</p></div>':`<div class="alp">
+ <div class="sec"><p class="alst${on?' on':''}">${on?'이 기기에서 알림을 받고 있어요':'이 기기는 아직 알림이 꺼져 있어요'}</p>
+  ${on?'':`<button class="pb2" data-on="1" style="max-width:340px">알림 켜기</button>`}${iosBox}<p class="amsg" id="amsg"></p>
+  <h2 style="margin-top:22px">관심 종목 <span class="mut">${watch.length} / ${P.max}</span></h2>${wl}
+  <p class="mut">관심 종목에 <b>호재·악재 이상</b> 공시가 나오면 하루 1번(한국 시간 오후 3시쯤), <b>매집 신호</b>가 뜨면 미국 장중 30분마다 알려 드려요.</p></div>
+ <div class="sec"><h2>모아 받기</h2>
+  <p><button class="chip" data-o="s" aria-pressed="${opt.includes('s')}">강한 호재·악재 공시 모아 받기</button></p><p class="mut">전체 종목 중 강한 호재·강한 악재 공시를 하루 1번 한 알림으로 모아 보내요.</p>
+  <p><button class="chip" data-o="a" aria-pressed="${opt.includes('a')}">매집 신호 모아 받기</button></p><p class="mut">미국 장중 30분마다, 새 매집 신호가 뜬 종목을 한 알림으로 모아 보내요.</p>
+  <p class="mut" style="font-size:13px;margin-top:18px">알림은 정해진 규칙으로 찾은 정보일 뿐 매수·매도 권유가 아니에요. 알림을 보내려고 이 기기의 알림 주소와 관심 종목이 알림 서비스(OneSignal)에 저장돼요. 알림을 끄려면 위에서 빼거나 브라우저 설정에서 알림을 차단하면 돼요.</p></div></div>`;
+}
 $('tk').innerHTML=F.map(f=>`<option value="${esc(f.k)}">${esc(f.ko?f.ko+' · '+f.n:f.n)}</option>`).join('');
 const chg=f=>f.tchg==null?'':`<b class="${f.tchg>=0?'up':'dn'}">${f.tchg>=0?'+':''}${f.tchg.toFixed(1)}%</b>`;
 const li=(f,extra)=>{const nm=f.ko||f.n;return `<li><span><a href="#s-${esc(f.k)}">${esc(f.k)}</a><small>${esc(nm.length>22?nm.slice(0,22)+'…':nm)}</small></span><span style="text-align:right">${extra}</span></li>`};
@@ -1659,6 +1841,7 @@ function card(f,v){
  $('card').innerHTML=`<div class="card"><div class="ch"><div class="nm">${logo(f).replace('class="lg"','class="lg big2"')}<div><div class="tk2">${esc(f.k)}${f.ko?` <span class="ko2">${esc(f.ko)}</span>`:''}</div><div class="mut">${esc(f.n)}${f.ind?' · '+esc(f.ind):''}${f.s?` · <b class="dn">나스닥 지정: ${esc(f.s)}</b>`:''}</div></div></div>
   <div style="text-align:right"><div class="big ${f.tchg>=0?'up':'dn'}">${f.tchg!=null?(f.tchg>=0?'+':'')+f.tchg.toFixed(1)+'%':'–'}</div><div class="mut">${px(f.tpx)} · ${esc(f.tlab||'주가 데이터 없음')}${f.drng!=null&&!D.open?` · 일중 변동폭 ${f.drng.toFixed(0)}%`:''}</div></div></div>
   <div class="mut" style="margin-top:6px">실시간이 아니라 ${esc(D.updated)} (한국 시간) 갱신 기준이에요.</div>
+  ${P?`<button class="chip wb" data-w="${esc(f.k)}" aria-pressed="${watch.includes(f.k)}">${watch.includes(f.k)?'★ 알림 받는 중':'☆ 관심 종목 알림'}</button><div class="amsg" id="cmsg"></div>`:''}
   ${accb}
   <div class="cg">
    <div><b>PER</b><span class="v2">${x2(f.per,'배')||f.perx||'–'}</span><div class="mut">${f.ni!=null?'순이익 '+(f.ni<0?'-':'')+usd(Math.abs(f.ni))+' · '+ym(f.nid):'데이터 없음'}</div></div>
@@ -1680,7 +1863,7 @@ $('ss').addEventListener('submit',e=>{e.preventDefault();go($('sq').value)});
 $('howto').appendChild($('how'));
 function route(){
  const h=location.hash.replace('#','')||'home';let v=h.startsWith('s-')?'search':h;
- if(!['home','search','list','news','pro'].includes(v))v='home';
+ if(!['home','search','list','news','alert','pro'].includes(v))v='home';
  document.querySelectorAll('[data-v]').forEach(s=>s.hidden=s.dataset.v!==v);
  document.querySelectorAll('#nav a').forEach(a=>a.getAttribute('href')==='#'+v?a.setAttribute('aria-current','page'):a.removeAttribute('aria-current'));
  if(h.startsWith('s-')){const f=BY[h.slice(2).toUpperCase()];$('sq').value=f?f.k:'';card(f,h.slice(2))}else if(v==='search'&&!$('card').innerHTML)card(null,'');
@@ -1689,7 +1872,11 @@ function route(){
 addEventListener('hashchange',route);
 $('pp').textContent=D.pro.price;
 $('pbtn').innerHTML=D.pro.url?`<a class="pb2" href="${esc(D.pro.url)}" target="_blank" rel="noopener">Pro 신청하기</a>`:'<span class="pb2" aria-disabled="true">준비 중이에요</span>';
-head();table();feed();home();route();
+$('card').addEventListener('click',async e=>{const b=e.target.closest('[data-w]');if(!b)return;await toggleW(b.dataset.w,'cmsg');const f=BY[b.dataset.w];b.setAttribute('aria-pressed',watch.includes(f.k));b.textContent=watch.includes(f.k)?'★ 알림 받는 중':'☆ 관심 종목 알림'});
+$('alv').addEventListener('click',async e=>{const b=e.target.closest('button');if(!b)return;
+ if(b.dataset.on){await turnOn('amsg')}else if(b.dataset.o){const x=b.dataset.o;if(!opt.includes(x)&&!await turnOn('amsg'))return;opt=opt.includes(x)?opt.replace(x,''):(opt+x).split('').sort().join('');await save()}else if(b.dataset.rm){await toggleW(b.dataset.rm,'amsg')}
+ alertView()});
+head();table();feed();home();alertView();route();
 }
 </script></body></html>
 """
