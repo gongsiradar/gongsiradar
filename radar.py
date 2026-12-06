@@ -2239,7 +2239,7 @@ footer{background:var(--ink);color:var(--bg)}footer p{margin:0 0 8px;font-size:1
  <ul class="fl feed" id="feed"></ul></div></section>
 <section data-v="cal" hidden>
  <h1>일정</h1>
- <p class="lead">실적 발표 예정일, 정기보고서(10-Q·10-K·20-F) 마감일, 주주총회와 안건, 주식병합 시행일, FDA 심사 결과 예정일(PDUFA), 임상 결과·시작 발표를 모았어요. 공시 문장에서 자동으로 뽑거나 계산한 것이라 틀릴 수 있으니 원문을 확인하세요.</p>
+ <p class="lead">앞으로 다가오는 실적 발표 예정일, 정기보고서(10-Q·10-K·20-F) 마감일, 주주총회와 안건, 주식병합 시행일, FDA 심사 결과 예정일(PDUFA)을 모았어요. 공시 문장에서 자동으로 뽑거나 계산한 것이라 틀릴 수 있으니 원문을 확인하세요.</p>
  <div class="ctl" id="calf" style="margin:0 0 6px"></div>
  <div id="calv"></div>
 </section>
@@ -2518,14 +2518,14 @@ const CALT={rs:'주식병합 시행',pdufa:'FDA 심사 결과 예정일',ph:'임
 const today=(()=>{const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`})();
 const calTxt=e=>e.t==='rs'?`주식병합 시행 (${esc(e.x)})`:e.t==='pdufa'?'FDA 심사 결과 예정일':e.t==='earn'?`실적 발표${e.x?' · '+esc(e.x):''}`:e.t==='due'?esc(e.x)+' (추정)':esc(e.x||CALT[e.t]);
 const calOf=k=>(D.cal||[]).filter(e=>e.k===k);
-let calF='main';const CALG={main:['주요 일정',e=>e.t!=='due'],earn:['실적 발표',e=>e.t==='earn'],mtg:['주주총회',e=>e.t==='mtg'],bio:['FDA·임상',e=>['pdufa','ph','phs'].includes(e.t)],rs:['주식병합',e=>e.t==='rs'],due:['보고서 마감',e=>e.t==='due']};
+let calF='main';const CALG={main:['주요 일정',e=>!['due','ph','phs'].includes(e.t)],earn:['실적 발표',e=>e.t==='earn'],mtg:['주주총회',e=>e.t==='mtg'],bio:['FDA 심사',e=>e.t==='pdufa'],rs:['주식병합',e=>e.t==='rs'],due:['보고서 마감',e=>e.t==='due']};
 function calView(){$('calf').innerHTML=Object.entries(CALG).map(([k,[l]])=>`<button class="chip" data-cf="${k}" aria-pressed="${calF===k}">${l}</button>`).join('');
  const C2=(D.cal||[]).filter(CALG[calF][1]);
  const up=C2.filter(e=>e.d>=today),past=C2.filter(e=>e.d<today).reverse();
  const row=e=>{const f=BY[e.k];const days=Math.round((new Date(e.d)-new Date(today))/864e5);return `<tr><td><b>${esc(md(e.d))}</b>${e.d>=today?`<small class="mut" style="display:block">${days===0?'오늘':days+'일 뒤'}</small>`:''}</td><td><a href="#s-${esc(e.k)}" style="color:inherit"><b class="f">${esc(e.k)}</b></a> <span class="mut">${esc(f?(f.ko||f.n):'')}</span></td><td><span class="flag ${e.t==='rs'||e.t==='pdufa'||(e.t==='due'&&e.d<today)?'r':e.t==='phs'?'g':''}">${calTxt(e)}</span></td><td><small class="mut">${e.fd?'공시 '+esc(md(e.fd)):e.t==='earn'?'nasdaq.com 실적 캘린더':e.t==='due'?(e.d<today?'<b class="dn">마감 지남 · 미제출?</b>':'지난 보고서 기간으로 계산'):''}</small></td></tr>`};
  const tb=(rs,empty)=>rs.length?`<div class="scroll"><table class="sct"><thead><tr><th>날짜</th><th>종목</th><th>내용</th><th></th></tr></thead><tbody>${rs.map(row).join('')}</tbody></table></div>`:`<p class="mut">${empty}</p>`;
- $('calv').innerHTML=calF==='due'?`<h2>마감이 지났는데 아직 보고서가 없을 수 있는 종목</h2>${tb(past,'없어요.')}<h2 style="margin-top:26px">다가오는 마감 (60일)</h2>${tb(up.slice(0,200),'없어요.')}${up.length>200?`<p class="mut">외 ${up.length-200}곳</p>`:''}`
-  :`<h2>다가오는 일정</h2>${tb(up,'다가오는 일정이 아직 없어요.')}<h2 style="margin-top:26px">최근 발표 (30일)</h2>${tb(past,'최근 발표가 없어요.')}`}
+ $('calv').innerHTML=calF==='due'?`<h2>다가오는 마감 (60일)</h2>${tb(up.slice(0,200),'없어요.')}${up.length>200?`<p class="mut">외 ${up.length-200}곳</p>`:''}`
+  :`<h2>다가오는 일정</h2>${tb(up,'다가오는 일정이 아직 없어요.')}`}
 function scoreView(){const S=D.score;
  if(!S||!S.recent||!S.recent.length){$('scv').innerHTML='<p class="mut">기록을 막 시작했어요. 다음 전체 갱신부터 신호가 쌓이고, 하루가 지나면 1일 뒤 결과가 채워져요.</p>';return}
  const cell=r=>r?`${pc(r.avg)}<small class="mut" style="display:block">${r.n}건 · 떨어진 비율 ${r.down}%</small>`:'<span class="mut">아직 없음</span>';
