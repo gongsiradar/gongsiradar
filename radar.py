@@ -381,8 +381,8 @@ def reg_sho(tickers, h):
     """Reg SHO 결제 불이행 누적 종목(threshold list): 5거래일 연속 결제 불이행이 일정 규모를 넘은 종목.
     며칠째 올라 있는지 기록해요 (h['sho'] = {티커: {s: 처음 날, n: 일수, last: 마지막 날}})."""
     sho = h.setdefault("sho", {})
-    today = datetime.now(KST).date()
-    for back in range(0, 6):
+    today = et_now().date()  # 미국 날짜 기준 (한국 아침엔 아직 미국 전날이에요)
+    for back in range(0, 8):
         d = today - timedelta(days=back)
         if d.weekday() >= 5:
             continue
@@ -392,7 +392,7 @@ def reg_sho(tickers, h):
             continue
         syms = {ln.split("|")[0].strip().upper() for ln in x.splitlines()[1:] if "|" in ln and not ln.startswith("File Creation")}
         syms.discard("")
-        if not syms:
+        if len(syms) < 5:  # 아직 안 만들어진 날짜는 빈 파일이나 안내문이 와요
             continue
         ds = str(d)
         if h.get("sho_day") != ds:
@@ -824,6 +824,58 @@ def split_calendar(h):
     return spl
 
 
+EFTS = ("https://efts.sec.gov/LATEST/search-index?q=%22reverse%20stock%20split%22%20%22split-adjusted%20basis%22&forms=8-K,6-K"
+        "&dateRange=custom&startdt={}&enddt={}&from={}")
+
+
+def efts_splits(h, cik2k):
+    """SEC 전문 검색으로 '병합 후 기준으로 거래 시작(split-adjusted basis)' 공시를 찾아 1년치 주식병합 날짜를 보강해요.
+    달마다 한 번 받고 기록해 둬요 (h['spl2'] = {티커: [날짜]}, h['efts_m'] = 받은 달)."""
+    spl2 = h.setdefault("spl2", {})
+    done = set(h.setdefault("efts_m", []))
+    today = datetime.now(KST).date()
+    months = []
+    y, m = today.year, today.month
+    for _ in range(13):
+        months.append((y, m))
+        y, m = (y, m - 1) if m > 1 else (y - 1, 12)
+    got = 0
+    for i, (y, m) in enumerate(months):
+        key = f"{y}-{m:02d}"
+        if key in done and i > 1:  # 이번 달·지난달은 매번 다시 봐요
+            continue
+        start = f"{key}-01"
+        end = str(_month_end(y, m))
+        ok = True
+        for frm in range(0, 1000, 100):
+            try:
+                j = json.loads(fetch(EFTS.format(start, end, frm), timeout=30))
+            except Exception:
+                ok = False
+                break
+            hits = (j.get("hits") or {}).get("hits") or []
+            for hit in hits:
+                src = hit.get("_source") or {}
+                fd = src.get("file_date") or ""
+                for c in src.get("ciks") or []:
+                    k = cik2k.get(str(int(c)))
+                    if k and fd and fd not in spl2.get(k, []):
+                        spl2.setdefault(k, []).append(fd)
+                        got += 1
+            if len(hits) < 100:
+                break
+        if ok:
+            done.add(key)
+    cut = str(today - timedelta(days=400))
+    h["efts_m"] = sorted(x for x in done if x >= cut[:7])
+    for k in list(spl2):
+        spl2[k] = sorted(d for d in spl2[k] if d >= cut)
+        if not spl2[k]:
+            del spl2[k]
+    print(f"    SEC 전문 검색 주식병합 공시: 새 {got}건 · 기록 {sum(len(v) for v in spl2.values())}건")
+    return spl2
+
+
 def pump_history(firms):
     """1주일에 한 번씩 1년치 주가로 '급등 후 급락' 이력을 새로 찾아 저장하고, 회사에 붙여요."""
     from concurrent.futures import ThreadPoolExecutor
@@ -838,6 +890,11 @@ def pump_history(firms):
             if eps is not None:
                 pd[k] = dict({"day": str(today), "ep": eps}, **BELOW.get(k, {}))
     spl = split_calendar(h)
+    try:
+        spl2 = efts_splits(h, {f["cik"]: f["k"] for f in firms.values()})
+    except Exception as e:
+        print("    ※ SEC 전문 검색 오류:", e)
+        spl2 = h.get("spl2", {})
     save_hist(h)
     cnt = 0
     for f in firms.values():
@@ -853,9 +910,13 @@ def pump_history(firms):
             f["w52"] = c["w52"]
         f.pop("rsy", None)
         rs = {x["d"]: x for x in (c.get("rsy") or [])}  # 가격 기록에서 찾은 병합 + nasdaq 분할 캘린더
+        near = lambda d0, days: any(abs((datetime.strptime(d0, "%Y-%m-%d") - datetime.strptime(d, "%Y-%m-%d")).days) <= days for d in rs)
         for x in spl.get(f["k"], []):
-            if x["d"] <= str(today) and not any(abs((datetime.strptime(x["d"], "%Y-%m-%d") - datetime.strptime(d, "%Y-%m-%d")).days) <= 5 for d in rs):
+            if x["d"] <= str(today) and not near(x["d"], 5):
                 rs[x["d"]] = x
+        for d in spl2.get(f["k"], []):  # 공시 날짜 기준 (시행일은 보통 며칠 뒤), 배수는 몰라요
+            if not near(d, 25):
+                rs[d] = {"d": d, "r": None}
         if rs:
             f["rsy"] = sorted(rs.values(), key=lambda x: x["d"])
         eps = c.get("ep")
@@ -3288,7 +3349,7 @@ function pennyBlock(f){const I=f.ins||{},rows=[];
  if(f.b1){const lv=f.b1>=30?['r','30거래일 연속 $1 미만이라 나스닥 상장요건 미달 통지 기준을 넘었어요. 보통 180일씩 회복 기간이 있고, 주식병합으로 이어지는 경우가 많아요']:f.b1>=20?['','30거래일 연속이 되면 상장요건 미달 통지 기준이에요']:['',''];
   rows.push(['$1 미만 (종가)',`${f.b1s?fdi(f.b1s)+'부터 ':''}약 ${f.b1}거래일`,lv[1],lv[0]])}
  if(f.b01)rows.push(['$0.10 이하 (종가)',`${f.b01s?fdi(f.b01s)+'부터 ':''}약 ${f.b01}거래일`,f.b01>=10?'10거래일 연속 $0.10 이하라 나스닥 규정상 회복 기간 없이 상장폐지 결정 대상이 될 수 있어요':'10거래일 연속 $0.10 이하가 되면 회복 기간 없이 상장폐지 결정 대상이에요','r']);
- if(rsy.length)rows.push(['최근 1년 주식병합',rsy.map(x=>`${fdi(x.d)} ${x.r}:1`).join(' · '),f.b1?'주식병합 뒤 1년 안에 다시 30거래일 연속 $1 미만이 되면, 2025년 바뀐 규정상 회복 기간 없이 바로 상장폐지 결정 대상이 돼요':'주식병합 뒤 1년 안에 다시 $1 미만이 오래 이어지면 회복 기간 없이 상장폐지 결정 대상이 돼요',f.b1?'r':'']);
+ if(rsy.length)rows.push(['최근 1년 주식병합',rsy.map(x=>`${fdi(x.d)} ${x.r?x.r+':1':'(공시일)'}`).join(' · '),f.b1?'주식병합 뒤 1년 안에 다시 30거래일 연속 $1 미만이 되면, 2025년 바뀐 규정상 회복 기간 없이 바로 상장폐지 결정 대상이 돼요':'주식병합 뒤 1년 안에 다시 $1 미만이 오래 이어지면 회복 기간 없이 상장폐지 결정 대상이 돼요',f.b1?'r':'']);
  const H=haltOf(f.k);if(H.length)rows.push(['최근 거래 정지',`${H.length}번`,H.slice(0,3).map(h=>`${h.at.slice(5).replace('-','.')} ${h.r}${h.res?' → '+h.res+' 재개':' (정지 중)'}`).join(' · '),H.some(h=>!h.res)?'r':'']);
  if(f.sho)rows.push(['Reg SHO 지정',`${fdi(f.sho.s)}부터 ${f.sho.n}일째`,'결제 불이행(주식을 제때 못 넘긴 거래)이 5거래일 넘게 쌓인 종목이에요. 13거래일 넘게 이어지면 공매도 쪽에 강제 상환 의무가 생겨 숏 스퀴즈 이야기가 자주 나와요','r']);
  if(f.ftd&&f.ftd.max>=10000){const X=f.ftd;rows.push(['결제 불이행 (FTD)',`하루 최대 ${nf(X.max)}주`,`${X.per} · ${X.days}일 동안 쌓임 · 마지막 ${fdi(X.last)}${f.sh?` · 발행주식의 ${(X.max/f.sh*100).toFixed(1)}%`:''}. 판 주식을 제때 못 넘긴 양이라 공매도 압력의 단서로 보기도 해요`,f.sh&&X.max/f.sh>=0.005?'r':''])}
