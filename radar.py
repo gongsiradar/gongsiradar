@@ -1102,6 +1102,20 @@ def acc_scan(firms, buckets):
             print("    ※ 체결 목록이 비었거나 받지 못했어요 (휴장일이거나 형식이 다를 수 있어요). 매집 신호 없이 계속해요")
             for k, v in TR_DIAG.items():
                 print(f"      진단 {k}: {v}")
+            tk = probe[0][0]["k"]
+            st = probe[0][1]
+            for u in (f"https://api.nasdaq.com/api/quote/{tk}/realtime-trades?&limit=100",
+                      f"https://api.nasdaq.com/api/quote/{tk}/realtime-trades?&limit=100&fromTime={st.lstrip('0')}",
+                      f"https://api.nasdaq.com/api/quote/{tk}/realtime-trades?limit=100&fromTime={st}&assetclass=stocks",
+                      f"https://api.nasdaq.com/api/quote/AAPL/realtime-trades?&limit=100&fromTime={st}",
+                      f"https://api.nasdaq.com/api/quote/AAPL/realtime-trades?&limit=100"):
+                try:  # 어떤 형식이면 체결이 오는지 알아보는 진단 (원인 찾으면 지울 거예요)
+                    j = json.loads(fetch(u, sec=False, timeout=PRICE_TIMEOUT)).get("data") or {}
+                    rows = j.get("rows") or []
+                    print(f"      진단 {u.split('/quote/')[1][:70]} → {j.get('totalRecords')}건 {str(rows[:1])[:160]}"
+                          f" filters={str(j.get('filters') or j.get('topTable', {}).get('filters') or '')[:200]}")
+                except Exception as e:
+                    print(f"      진단 실패 {u.split('/quote/')[1][:60]}: {e}")
             return
         res += list(pool.map(lambda j: one_trades(j[0]["k"], j[1]), jobs[15:]))
     got = 0
@@ -2763,12 +2777,20 @@ def pwa(folder):
 
 
 def load_base(out):
-    """지금 올라가 있는 사이트의 data.json (없으면 내 컴퓨터의 site/data.json)"""
+    """지금 올라가 있는 사이트의 data.json (없으면 내 컴퓨터의 site/data.json).
+    같은 실행 안에서 이어서 갱신할 때는 BASE_FILE(방금 만든 data.json)을 먼저 써요."""
+    bf = os.environ.get("BASE_FILE")
+    if bf and os.path.exists(bf):
+        try:
+            with open(bf, encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            pass
     repo = os.environ.get("GITHUB_REPOSITORY", "")
     if "/" in repo:
         owner, name = repo.split("/", 1)
-        try:
-            return json.loads(fetch(f"https://{owner.lower()}.github.io/{name}/data.json", sec=False))
+        try:  # ?t= 를 붙여 캐시된 옛 파일 대신 방금 올린 파일을 받아요
+            return json.loads(fetch(f"https://{owner.lower()}.github.io/{name}/data.json?t={int(time.time())}", sec=False))
         except Exception as e:
             print("    올라가 있는 사이트 데이터를 못 받았어요:", e)
     try:
