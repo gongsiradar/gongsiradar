@@ -2979,11 +2979,18 @@ def quick(out):
             screener()
         except Exception as e:
             print("    ※ 현재 가격을 받지 못했어요:", e)
+        fresh = 0
         for f in firms.values():
             q = QUOTES.get(f["k"])
             if q and q[1] is not None:
                 f.update(tpx=q[0], tchg=q[1], tabs=abs(q[1]), tlab=f"장중 · 한국 시간 {datetime.now(KST):%H:%M} 기준")
+                fresh += 1
+            elif QUOTES:
+                # 오늘 시세가 안 온 종목은 지난 거래일 변동이 순위에 섞이지 않게 비워요
+                f.update(tchg=None, tabs=None, tlab="오늘 시세를 받지 못했어요")
             set_volume(f, True)
+        up = sorted([f for f in firms.values() if f.get("tchg") is not None], key=lambda f: -f["tchg"])[:5]
+        print(f"    장중 시세 {fresh}/{len(firms)}곳 · 상승 상위: " + ", ".join(f"{f['k']} {f['tchg']:+.0f}%" for f in up))
         b = done_buckets()
         acc_scan(firms, b[-1:] if b else [])
         hl = trade_halts({f["k"] for f in firms.values()})
