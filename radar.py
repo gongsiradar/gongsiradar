@@ -411,6 +411,81 @@ def reg_sho(tickers, h):
     return sho
 
 
+WATCH = "https://api.nasdaq.com/api/quote/watchlist?{}"
+INFO = "https://api.nasdaq.com/api/quote/{}/info?assetclass=stocks"
+LIVE_DIAG = {}
+
+
+def _num(x):
+    return _pf(re.sub(r"[^\d.\-]", "", str(x or ""))) if x not in (None, "", "N/A") else None
+
+
+def _find_quotes(obj, out):
+    """응답 안 어디에 있든 {symbol, lastSalePrice, percentageChange} 묶음을 찾아요"""
+    if isinstance(obj, dict):
+        sym = obj.get("symbol")
+        last = obj.get("lastSalePrice") or obj.get("lastsale") or obj.get("lastTrade")
+        pct = obj.get("percentageChange") or obj.get("pctchange") or obj.get("percentChange")
+        if sym and last is not None and pct is not None:
+            out[str(sym).upper()] = (_num(last), _num(pct), _num(obj.get("volume") or obj.get("shareVolume")))
+        for v in obj.values():
+            _find_quotes(v, out)
+    elif isinstance(obj, list):
+        for v in obj:
+            _find_quotes(v, out)
+
+
+def live_quotes(tickers):
+    """장중 실시간에 가까운 시세. 나스닥 종목 목록(screener)은 하루 늦게 바뀌는 경우가 있어서
+    여러 종목을 한 번에 묻는 watchlist로 받고, 안 되면 종목별 info로 받아요. {티커: (가격, %, 거래량)}"""
+    from concurrent.futures import ThreadPoolExecutor
+    tickers = sorted(tickers)
+    chunks = [tickers[i:i + 25] for i in range(0, len(tickers), 25)]
+
+    def batch(ch):
+        q = "&".join(f"symbol={urllib.parse.quote(t.lower() + '|stocks')}" for t in ch)
+        try:
+            raw = fetch(WATCH.format(q), sec=False, timeout=PRICE_TIMEOUT + 5)
+            out = {}
+            _find_quotes(json.loads(raw), out)
+            if not out:
+                LIVE_DIAG.setdefault("watch_empty", raw[:300])
+            return out
+        except Exception as e:
+            LIVE_DIAG.setdefault("watch_error", str(e)[:200])
+            return {}
+
+    res = {}
+    with ThreadPoolExecutor(max_workers=PRICE_WORKERS) as pool:
+        first = batch(chunks[0]) if chunks else {}
+        res.update(first)
+        if first:
+            for r in pool.map(batch, chunks[1:]):
+                res.update(r)
+
+    def one(t):
+        try:
+            raw = fetch(INFO.format(t), sec=False, timeout=PRICE_TIMEOUT)
+            out = {}
+            pd = (json.loads(raw).get("data") or {}).get("primaryData") or {}
+            _find_quotes(dict(pd, symbol=t), out)
+            if not out:
+                LIVE_DIAG.setdefault("info_empty", raw[:300])
+            return out
+        except Exception as e:
+            LIVE_DIAG.setdefault("info_error", str(e)[:200])
+            return {}
+    miss = [t for t in tickers if t not in res]
+    if len(miss) > len(tickers) // 2:  # watchlist가 안 되면 종목별로 (전날 거래대금 상위부터 일부만)
+        miss = miss[:500]
+    with ThreadPoolExecutor(max_workers=PRICE_WORKERS) as pool:
+        for r in pool.map(one, miss):
+            res.update(r)
+    res = {k: v for k, v in res.items() if v[0] and v[1] is not None}
+    print(f"    실시간 시세 {len(res)}/{len(tickers)}곳" + (f" · 진단 {LIVE_DIAG}" if len(res) < len(tickers) // 2 else ""))
+    return res
+
+
 def screener():
     d = json.loads(fetch(SCREENER, sec=False))
     out = {}
@@ -2978,6 +3053,13 @@ def quick(out):
     if not is_open and data.get("open"):  # 장이 막 끝났으면 종가로 한 번 더 맞춰요
         try:
             screener()
+            live = live_quotes([f["k"] for f in firms.values()])
+            if len(live) >= len(firms) // 3:
+                QUOTES.clear()
+                for k, (px_, pct, vol) in live.items():
+                    QUOTES[k] = (px_, pct)
+                    if vol:
+                        VOLS[k] = int(vol)
             for f in firms.values():
                 q = QUOTES.get(f["k"])
                 if q and q[1] is not None:
@@ -2993,6 +3075,13 @@ def quick(out):
             screener()
         except Exception as e:
             print("    ※ 현재 가격을 받지 못했어요:", e)
+        live = live_quotes([f["k"] for f in firms.values()])
+        if len(live) >= len(firms) // 3:  # 실시간 시세가 충분히 오면 하루 늦은 목록 값 대신 써요
+            QUOTES.clear()
+            for k, (px_, pct, vol) in live.items():
+                QUOTES[k] = (px_, pct)
+                if vol:
+                    VOLS[k] = int(vol)
         fresh = 0
         for f in firms.values():
             q = QUOTES.get(f["k"])
