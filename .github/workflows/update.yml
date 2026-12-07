@@ -101,7 +101,7 @@ jobs:
         with:
           path: site
           name: github-pages-2
-      - id: deploy2
+      - id: deploy_c2
         if: env.QUICK == 'yes' && hashFiles('site/index.html') != ''
         uses: actions/deploy-pages@v4
         continue-on-error: true
@@ -133,7 +133,7 @@ jobs:
         with:
           path: site
           name: github-pages-3
-      - id: deploy3
+      - id: deploy_c3
         if: env.QUICK == 'yes' && hashFiles('site/index.html') != ''
         uses: actions/deploy-pages@v4
         continue-on-error: true
