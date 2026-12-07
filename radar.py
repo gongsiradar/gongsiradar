@@ -2974,6 +2974,20 @@ def quick(out):
     firms = {f["cik"]: f for f in data["firms"]}
     add_ko(firms)
     b = []
+    closing = False
+    if not is_open and data.get("open"):  # 장이 막 끝났으면 종가로 한 번 더 맞춰요
+        try:
+            screener()
+            for f in firms.values():
+                q = QUOTES.get(f["k"])
+                if q and q[1] is not None:
+                    f.update(tpx=q[0], tchg=q[1], tabs=abs(q[1]), tlab="본장 종가 기준")
+                set_volume(f, True)
+            closing = True
+            up = sorted([f for f in firms.values() if f.get("tchg") is not None], key=lambda f: -f["tchg"])[:5]
+            print("    장 마감 종가로 맞춤 · 상승 상위: " + ", ".join(f"{f['k']} {f['tchg']:+.0f}%" for f in up))
+        except Exception as e:
+            print("    ※ 종가를 받지 못했어요:", e)
     if is_open:
         try:
             screener()
@@ -3013,7 +3027,7 @@ def quick(out):
             f.pop("ext", None)  # 정규장이 열리면 프리마켓 값은 지워요
     now_k = datetime.now(KST)
     want_brief = now_k.hour == BRIEF_HOUR and (data.get("brief") or {}).get("day") != str(now_k.date()) and now_k.weekday() <= 5
-    if not is_open and not nf and not want_brief and not ne:
+    if not is_open and not nf and not want_brief and not ne and not closing:
         print("장중이 아니고 새 공시도 없어서 이번 갱신은 사이트를 그대로 둬요")
         return True
     for f in firms.values():
