@@ -177,6 +177,12 @@ def fetch(url, sec=True, timeout=40):
     h["User-Agent"] = ua() if sec else "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
     if not sec:
         h["Accept"] = "application/json, text/plain, */*"
+        if "nasdaq.com" in url:  # 나스닥 API는 브라우저에서 온 요청처럼 보여야 체결 목록 등을 채워 줘요
+            h["User-Agent"] = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                               "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+            h["Origin"] = "https://www.nasdaq.com"
+            h["Referer"] = "https://www.nasdaq.com/"
+            h["Accept-Language"] = "en-US,en;q=0.9"
     with urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=timeout) as r:
         data = r.read()
         if r.headers.get("Content-Encoding") == "gzip":
