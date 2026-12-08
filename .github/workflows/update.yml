@@ -107,6 +107,15 @@ jobs:
         continue-on-error: true
         with:
           artifact_name: github-pages-2
+      - name: 배포가 거절되면 1분 뒤 다시 시도 (2)
+        if: steps.deploy_c2.outcome == 'failure'
+        run: sleep 60
+      - id: deploy_c2b
+        if: steps.deploy_c2.outcome == 'failure'
+        uses: actions/deploy-pages@v4
+        continue-on-error: true
+        with:
+          artifact_name: github-pages-2
 
       # ───── 같은 실행 안에서 3번째 30분 갱신 (GitHub 예약 실행이 자주 늦어서, 한 번 시작되면 20분 간격으로 더 갱신해요) ─────
       - name: 다음 갱신까지 기다리기 (3)
@@ -135,6 +144,15 @@ jobs:
           name: github-pages-3
       - id: deploy_c3
         if: env.QUICK == 'yes' && hashFiles('site/index.html') != ''
+        uses: actions/deploy-pages@v4
+        continue-on-error: true
+        with:
+          artifact_name: github-pages-3
+      - name: 배포가 거절되면 1분 뒤 다시 시도 (3)
+        if: steps.deploy_c3.outcome == 'failure'
+        run: sleep 60
+      - id: deploy_c3b
+        if: steps.deploy_c3.outcome == 'failure'
         uses: actions/deploy-pages@v4
         continue-on-error: true
         with:

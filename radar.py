@@ -1189,8 +1189,14 @@ def acc_scan(firms, buckets):
                       f"https://api.nasdaq.com/api/quote/{tk}/realtime-trades?&limit=100&fromTime={st.lstrip('0')}",
                       f"https://api.nasdaq.com/api/quote/{tk}/realtime-trades?limit=100&fromTime={st}&assetclass=stocks",
                       f"https://api.nasdaq.com/api/quote/AAPL/realtime-trades?&limit=100&fromTime={st}",
-                      f"https://api.nasdaq.com/api/quote/AAPL/realtime-trades?&limit=100"):
+                      f"https://api.nasdaq.com/api/quote/AAPL/realtime-trades?&limit=100",
+                      f"https://api.nasdaq.com/api/quote/{tk}/chart?assetclass=stocks",
+                      f"https://query1.finance.yahoo.com/v8/finance/chart/{tk}?interval=1m&range=1d"):
                 try:  # 어떤 형식이면 체결이 오는지 알아보는 진단 (원인 찾으면 지울 거예요)
+                    if "/chart" in u:  # 대안: 분 단위 차트(거래량이 오는지)
+                        raw = fetch(u, sec=False, timeout=PRICE_TIMEOUT)
+                        print(f"      진단 대안 {u.split('//')[1][:60]} → {len(raw)}자 · volume 있음={'volume' in raw} · {raw[:220]}")
+                        continue
                     j = json.loads(fetch(u, sec=False, timeout=PRICE_TIMEOUT)).get("data") or {}
                     rows = j.get("rows") or []
                     print(f"      진단 {u.split('/quote/')[1][:70]} → {j.get('totalRecords')}건 {str(rows[:1])[:160]}"
