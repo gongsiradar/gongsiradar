@@ -2599,7 +2599,8 @@ def push_events(data, base, kind):
         for f in new:
             a = f["acc"]
             n += push_send(f"{f['k']} {f.get('ko') or f['n']} · {AL[f['al']]}",
-                           f"한국 시간 {kst_hm(a['w'])}부터 30분 동안 1만 주 이상 큰 체결 {a['n']}건"
+                           (f"한국 시간 {kst_hm(a['w'])}부터 30분 동안 가격은 그대로인데 1분 거래량이 평소의 5배 넘게 터진 분 {a['n']}번"
+                            if a.get("kind") == "v" else f"한국 시간 {kst_hm(a['w'])}부터 30분 동안 1만 주 이상 큰 체결 {a['n']}건")
                            + (f" · {a['same'][0]:,}주가 {a['same'][1]}번 반복" if a.get("same") else "") + " (참고용 베타 신호)",
                            watchers(f["k"]), f"{url}#s-{f['k']}")
         if new:
@@ -3643,7 +3644,7 @@ function alertView(){
  <div class="sec"><p class="alst${on?' on':''}">${on?'이 기기에서 알림을 받고 있어요':'이 기기는 아직 알림이 꺼져 있어요'}</p>
   ${on?'':`<button class="pb2" data-on="1" style="max-width:340px">알림 켜기</button>`}${iosBox}<p class="amsg" id="amsg"></p>
   <h2 style="margin-top:22px">관심 종목 <span class="mut">${watch.length} / ${P.max}</span></h2>${wl}
-  <p class="mut">관심 종목에 <b>호재·악재 이상</b> 공시가 나오면 하루 1번(한국 시간 오후 3시쯤), <b>매집 신호</b>가 뜨면 미국 장중 30분마다, <b>내부자 장내 매수·매도</b>나 <b>Reg SHO 지정</b>이 새로 생기면 하루 1번 알려 드려요. 장중 <b>+30% 넘게 급등</b>하는데 <b>유상증자 위험 높음</b> 종목이면 그날 1번 알려 드려요. 뉴스 대기·SEC 정지 같은 큰 사유로 <b>거래 정지</b>되면 바로 알려 드려요.</p></div>
+  <p class="mut">관심 종목에 <b>호재·악재 이상</b> 공시가 나오면 보통 30분~1시간 안에(SEC 공시 시간인 한국 시간 저녁~다음 날 낮), <b>매집 신호</b>가 뜨면 미국 장중 30분마다, <b>내부자 장내 매수·매도</b>나 <b>Reg SHO 지정</b>이 새로 생기면 하루 1번 알려 드려요. 장중 <b>+30% 넘게 급등</b>하는데 <b>유상증자 위험 높음</b> 종목이면 그날 1번 알려 드려요. 뉴스 대기·SEC 정지 같은 큰 사유로 <b>거래 정지</b>되면 바로 알려 드려요.</p></div>
  <div class="sec"><h2>모아 받기</h2>
   <p><button class="chip" data-o="s" aria-pressed="${opt.includes('s')}">주요 호재·악재 공시 모아 받기</button></p><p class="mut">전체 종목 중 영향이 큰 호재·악재 공시를 하루 1번 한 알림으로 모아 보내요.</p>
   <p><button class="chip" data-o="a" aria-pressed="${opt.includes('a')}">매집 신호 모아 받기</button></p><p class="mut">미국 장중 30분마다, 새 매집 신호가 뜬 종목을 한 알림으로 모아 보내요.</p>
