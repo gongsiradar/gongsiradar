@@ -2081,7 +2081,8 @@ def analyze(form, level, text, items=""):
     sent = "neg" if score <= -2 else "pos" if score >= 2 else "mix" if (neg and pos) else "neu"
     extra = {"proceeds": proceeds_v or atm_v, "shares": shares,
              "contract": contract_v if "수주·계약 획득" in labels else None,
-             "buyback": buyback_v if "자사주 매입" in labels else None, "split": split, "ev": evs}
+             "buyback": buyback_v if "자사주 매입" in labels else None, "split": split, "ev": evs,
+             "op": float(price[1:]) if offering and price else None}
     return score, sent, " ".join(out), labels, nw, extra
 
 
@@ -2328,6 +2329,8 @@ def add_item(firms, f, meta, texts):
                  "u": f"https://www.sec.gov/Archives/edgar/data/{f['cik']}/{acc.replace('-', '')}/{acc}-index.htm"})
     if evs:
         row["ev"] = evs
+    if acc in texts and extra.get("op"):
+        row["op"] = extra["op"]  # 공모·사모 가격 (주당)
     if l > firm.get("lv", -1):
         firm["lv"], firm["lw"] = l, w
     firm["nf"] = firm.get("nf", 0) + 1
@@ -3907,6 +3910,8 @@ function card(f,v){
    <div><b>시총</b><span class="v2">${usd(f.cap)}</span><div class="mut">${f.src==='cap'?'오늘':'유통시총 '+ym(f.cd)}</div></div>
    <div><b>현금</b><span class="v2">${usd(f.cash)}</span><div class="mut">${f.cashp!=null?`시총의 ${Math.round(f.cashp)}% · `:''}${f.cashd?ym(f.cashd):'데이터 없음'}</div></div>
    <div><b>워런트</b><span class="v2">${f.warp!=null?Math.round(f.warp)+'%':'–'}</span><div class="mut">${f.warp!=null?nf(f.war)+'주 · '+ym(f.ward):'신고 데이터 없음'}${f.nw?` · 최근 공시 +${nf(f.nw)}주`:''}</div></div>
+   ${(()=>{const o=(D.items||[]).filter(i=>i.k===f.k&&i.op).sort((a,b)=>b.d.localeCompare(a.d))[0];if(!o)return '';const g=f.tpx?(f.tpx/o.op-1)*100:null;
+    return `<div><b>최근 공모·사모가</b><span class="v2">$${o.op<1?o.op.toFixed(4).replace(/0+$/,''):o.op.toFixed(2)}</span><div class="mut">${fd(o.d).slice(5)} 공시${g!=null?` · 지금 주가는 공모가보다 <b class="${g>=0?'up':'dn'}">${g>=0?'+':''}${g.toFixed(0)}%</b>`:''}</div></div>`})()}
    <div><b>공매도 잔고</b><span class="v2">${f.sipct!=null?f.sipct.toFixed(1)+'%':'–'}</span><div class="mut">${f.si!=null?md(f.sid)+' 기준':'데이터 없음'}${f.sr!=null?` · 거래 비율 ${Math.round(f.sr)}%`:''}</div></div>
    <div><b>공매도 몰림 신호</b><span class="v2">${f.pl?SL[f.pl]:'해당 없음'}</span><div class="mut">${f.pl?esc(f.pr.join(' · ')):''}</div></div>
    <div><b>호재·악재</b><span class="v2">${f.nf?`악재 ${f.neg||0} · 호재 ${f.pos||0}`:'공시 없음'}</span><div class="mut">최근 ${D.days}일</div></div>
