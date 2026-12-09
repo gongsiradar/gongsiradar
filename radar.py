@@ -3678,7 +3678,7 @@ function home(){briefView();myStrip();
  const st=D.items.filter(i=>i.p!=null&&Math.abs(i.p)>=2&&i.sm).slice(0,6);
  const box=(t,list,empty)=>`<div class="sec"><h2>${t}</h2><ol>${list||`<li class="mut">${empty}</li>`}</ol></div>`;
  const vt=D.open?'장중 지금까지':'마지막 거래일';
- $('hl').innerHTML=box(`${mvDir==='ext'?exN+'마켓 많이 오른 종목':`오늘 많이 ${mvDir==='up'?'오른':'내린'} 종목`} <span style="display:flex;gap:4px;margin-top:6px"><button class="chip" data-mv="up" aria-pressed="${mvDir==='up'}" style="min-height:30px;padding:3px 9px">상승</button> <button class="chip" data-mv="dn" aria-pressed="${mvDir==='dn'}" style="min-height:30px;padding:3px 9px">하락</button>${exl.length?` <button class="chip" data-mv="ext" aria-pressed="${mvDir==='ext'}" style="min-height:30px;padding:3px 9px">${exN}</button>`:''}</span>`,mv.map(f=>mvDir==='ext'?li(f,`<b class="${f.ext.chg>=0?'up':'dn'}">${f.ext.chg>=0?'+':''}${f.ext.chg}%</b><small>${px(f.ext.px)} · ${nf(f.ext.v)}주 · ${esc(f.ext.at)}</small>`):li(f,chg(f)+`<small>${esc(f.tlab||'')}</small>`)).join(''),'주가 데이터가 없어요.')
+ $('hl').innerHTML=box(`${mvDir==='ext'?exN+'마켓 많이 오른 종목':`오늘 많이 ${mvDir==='up'?'오른':'내린'} 종목`} <span style="display:flex;gap:4px;margin-top:6px"><button class="chip" data-mv="up" aria-pressed="${mvDir==='up'}" style="min-height:30px;padding:3px 9px">상승</button> <button class="chip" data-mv="dn" aria-pressed="${mvDir==='dn'}" style="min-height:30px;padding:3px 9px">하락</button>${exl.length?` <button class="chip" data-mv="ext" aria-pressed="${mvDir==='ext'}" style="min-height:30px;padding:3px 9px">${exN}</button>`:''}</span>`,mv.map(f=>mvDir==='ext'?li(f,`<b class="${f.ext.chg>=0?'up':'dn'}">${f.ext.chg>=0?'+':''}${f.ext.chg}%</b><small>${px(f.ext.px)} · ${nf(f.ext.v)}주 · ${esc(f.ext.at)}</small>`):li(f,chg(f)+`<small>${why(f)}</small>`)).join(''),'주가 데이터가 없어요.')
   +box(`거래량 많은 종목 <small class="mut">${vt}</small>`,vo.map(f=>li(f,`<b>${nf(f.tv)}주</b><small>${f.rv?`평소의 ${f.rv>=10?Math.round(f.rv):f.rv}배 · `:''}${chg(f)||''}</small>`)).join(''),'거래량 데이터가 없어요.')
   +box('위험 주식 <small class="mut">악재·공매도·급락·상폐 위험</small>',rk.map(f=>li(f,`${bad(f)?'<span class="pb p1">악재</span>':''}${shorty(f)?'<span class="pb p1">공매도 많음</span>':''}${pumpy(f)?'<span class="pb p1">급락 이력</span>':''}${dly(f)?'<span class="pb p1">상폐 위험</span>':''}<small>${f.sipct!=null?'공매도 잔고 '+f.sipct.toFixed(0)+'%':''}</small>`)).join(''),'해당 종목이 없어요.')
   +box(`거래대금 많은 종목 <small class="mut">${vt}</small>`,vl.map(f=>li(f,`<b>${usd(f.tvl)}</b><small>${chg(f)||''}</small>`)).join(''),'거래대금 데이터가 없어요.')
@@ -3688,6 +3688,13 @@ function home(){briefView();myStrip();
   +box('유상증자 위험 높은 종목',dz.map(f=>li(f,`<span class="dz l3">위험 높음</span><small>${chg(f)||'–'}</small>`)).join(''),'해당 종목이 없어요.');
 }
 const bad=f=>f.worst!=null&&f.worst<=-2?1:0;
+// 많이 움직인 종목 옆에, 최근 2일 안의 공시나 거래 정지를 '움직인 이유 후보'로 보여 줘요
+const RECENT=(()=>{const ds=(D.items||[]).map(i=>i.d).sort();const last=ds[ds.length-1];if(!last)return '';const t=new Date(+last.slice(0,4),+last.slice(4,6)-1,+last.slice(6,8)-2);return `${t.getFullYear()}${String(t.getMonth()+1).padStart(2,'0')}${String(t.getDate()).padStart(2,'0')}`})();
+const why=f=>{const it=(D.items||[]).filter(i=>i.k===f.k&&i.d>=RECENT).sort((a,b)=>b.d.localeCompare(a.d))[0];
+ const h=(D.halts||[]).find(x=>x.k===f.k);
+ if(it)return `<span title="움직인 이유 후보">공시 ${fd(it.d).slice(5)}: ${esc(it.w||it.t.split(' · ')[0])}</span>`;
+ if(h)return `거래 정지 ${esc(h.at.slice(5).replace('-','.'))}`;
+ return '<span class="mut">최근 공시 없음</span>'};
 let mvDir='up';
 let memos={};try{memos=JSON.parse(ls('sx_memo')||'{}')}catch(e){}
 const memoOf=k=>memos[k]||'';
