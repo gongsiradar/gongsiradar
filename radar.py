@@ -1181,7 +1181,8 @@ def acc_bars(bars, start):
     base = vols[len(vols) // 2]
     end = (datetime.strptime(start, "%H:%M") + timedelta(minutes=30)).strftime("%H:%M")
     win = [b for b in bars if start <= b[0] < end]
-    hits = [b for b in win if b[3] >= max(ACCV_X * base, ACCV_MIN) and abs(b[2] / b[1] - 1) <= ACCV_FLAT]
+    hits = [b for b in win if b[0] >= "09:33"  # 장 시작 직후 3분은 원래 거래가 몰려서 빼요
+            and b[3] >= max(ACCV_X * base, ACCV_MIN) and abs(b[2] / b[1] - 1) <= ACCV_FLAT]
     if not hits:
         return {"lvl": 0, "n": 0, "sum": 0, "up": 0, "rep": [0, 0], "ex": [], "all": sum(b[3] for b in win), "kind": "v", "base": base}
     up = sum(1 for b in hits if b[2] >= b[1]) / len(hits)
