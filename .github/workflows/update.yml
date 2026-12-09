@@ -65,6 +65,9 @@ jobs:
         uses: actions/upload-pages-artifact@v3
         with:
           path: site
+      - name: 올린 파일이 준비될 때까지 잠깐 기다리기
+        if: hashFiles('site/index.html') != ''
+        run: sleep 10
       - id: deploy
         if: hashFiles('site/index.html') != ''
         uses: actions/deploy-pages@v4
@@ -101,6 +104,9 @@ jobs:
         with:
           path: site
           name: github-pages-2
+      - name: 올린 파일이 준비될 때까지 잠깐 기다리기
+        if: env.QUICK == 'yes' && hashFiles('site/index.html') != ''
+        run: sleep 10
       - id: deploy_c2
         if: env.QUICK == 'yes' && hashFiles('site/index.html') != ''
         uses: actions/deploy-pages@v4
@@ -142,6 +148,9 @@ jobs:
         with:
           path: site
           name: github-pages-3
+      - name: 올린 파일이 준비될 때까지 잠깐 기다리기
+        if: env.QUICK == 'yes' && hashFiles('site/index.html') != ''
+        run: sleep 10
       - id: deploy_c3
         if: env.QUICK == 'yes' && hashFiles('site/index.html') != ''
         uses: actions/deploy-pages@v4
