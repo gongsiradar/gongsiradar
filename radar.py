@@ -2794,6 +2794,9 @@ def track(data, mode):
             if not old or abs(c) > abs(old["c"]):
                 rep["mv"][f["k"]] = {"c": round(c, 1), "d": today, "n": f.get("n") or ""}
     rep["dl"] = sorted(f["k"] for f in data["firms"] if f.get("dl", 0) >= 2)
+    ht = rep.setdefault("ht", {})
+    for x in data.get("halts") or []:
+        ht[f"{x['k']}|{x['at']}"] = {"k": x["k"], "at": x["at"], "r": x.get("r") or ""}
     h["wr"] = {k: v for k, v in sorted(h["wr"].items())[-26:]}  # 반년치만
     data["_wr"] = h["wr"]
     extra = list(data.get("earn") or []) + list(data.get("bio") or [])  # 실적 발표·바이오 일정 (전체 갱신 때 새로 받아요)
@@ -2809,6 +2812,8 @@ def track(data, mode):
     for e in list(h["cal"].values()) + extra:
         uniq.setdefault((e["k"], e["t"], e["d"]), e)
     data["cal"] = sorted(uniq.values(), key=lambda e: e["d"])
+    rep["rs"] = sorted({c["k"]: {"k": c["k"], "d": c["d"], "x": c.get("x") or ""} for c in data["cal"]
+                        if c.get("t") == "rs" and c["d"] >= today}.values(), key=lambda c: c["d"])[:30]
     from collections import Counter
     up = Counter(e["t"] for e in data["cal"] if e["d"] >= today)
     print("    다가오는 일정: " + ", ".join(f"{k} {v}" for k, v in sorted(up.items())))
@@ -3096,6 +3101,14 @@ def weekly_pages(wr, folder, data):
         o.append("<h2>하루에 ±30% 넘게 움직인 종목</h2>" + ("<ul>" + "".join(
             f'<li><a href="../s/{k}.html"><b>{_h(k)}</b></a> <span class="{"up" if v["c"] >= 0 else "dn"}">{v["c"]:+.1f}%</span> '
             f'<small>({v["d"][5:].replace("-", ".")}) {_h(v["n"])}</small></li>' for k, v in mv[:30]) + "</ul>" if mv else "<p>없어요.</p>"))
+        if r.get("ht"):
+            o.append("<h2>이번 주 거래 정지</h2><ul>" + "".join(
+                f'<li><a href="../s/{x["k"]}.html"><b>{_h(x["k"])}</b></a> <small>{_h(x["at"])}</small> {_h(x["r"])}</li>'
+                for x in sorted(r["ht"].values(), key=lambda x: x["at"])[:30]) + "</ul>")
+        if r.get("rs"):
+            o.append("<h2>다가오는 주식병합</h2><ul>" + "".join(
+                f'<li><a href="../s/{x["k"]}.html"><b>{_h(x["k"])}</b></a> {_h(x["d"][5:].replace("-", "."))} 시행 {_h(x["x"])}</li>'
+                for x in r["rs"]) + "</ul>")
         if r.get("dl"):
             o.append(f"<h2>유상증자 위험 높은 종목 ({len(r['dl'])}곳)</h2><p>" + " ".join(
                 f'<a href="../s/{k}.html">{_h(k)}</a>' for k in r["dl"]) + "</p>")
