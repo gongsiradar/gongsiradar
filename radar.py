@@ -2995,6 +2995,7 @@ def _kshares(v):
 
 def _seo_page(f, items, base, upd):
     k, n = f["k"], f.get("n") or f["k"]
+    ko = f.get("ko")
     its = sorted([i for i in items if i["k"] == k], key=lambda i: i["d"], reverse=True)[:8]
     flags = []
     if f.get("dl", 0) >= 2:
@@ -3006,11 +3007,11 @@ def _seo_page(f, items, base, upd):
     if f.get("b1"):
         flags.append("1달러 미만")
     px, chg = f.get("tpx") or f.get("px"), f.get("tchg") if f.get("tchg") is not None else f.get("dchg")
-    lead = [f"{n}({k})의 최근 SEC 공시를 한국어로 요약하고, 유상증자·공매도·상장폐지 위험 신호를 정리했어요."]
+    lead = [f"{ko + '(' + n + ', ' + k + ')' if ko else n + '(' + k + ')'}의 최근 SEC 공시를 한국어로 요약하고, 유상증자·공매도·상장폐지 위험 신호를 정리했어요."]
     if its:
         lead.append(f"가장 최근 공시는 {its[0]['d'][:4]}.{its[0]['d'][4:6]}.{its[0]['d'][6:]} {its[0].get('w') or its[0]['t'].split(' · ')[0]}예요.")
     desc = " ".join(lead)
-    title = f"{k} 공시 요약·주가 위험 신호 ({n}) | {SITE}"
+    title = f"{k} {ko or n} 공시 요약·유상증자·위험 신호 | {SITE}"
     g = [("주가", f"${px:.4g}" if px else "–"), ("시가총액", _money(f.get("cap"))),
          ("현금", _money(f.get("cash"))), ("발행주식 수", _kshares(f.get("sh"))),
          ("공매도 잔고", f"{f['sipct']:.1f}%" if f.get("sipct") is not None else "–"),
@@ -3021,12 +3022,29 @@ def _seo_page(f, items, base, upd):
 <script type="application/ld+json">{json.dumps({"@context": "https://schema.org", "@type": "Article", "headline": title, "description": desc, "dateModified": upd, "inLanguage": "ko"}, ensure_ascii=False)}</script>
 <style>{SEO_CSS}</style></head><body><main>
 <header><a href="../">스톡<b>시</b></a><a href="../#s-{k}" style="font-size:14px;font-weight:600;color:#c8102e">앱에서 보기 →</a></header>
-<h1>{_h(k)} 공시 요약·위험 신호</h1><p class="sub">{_h(n)} · 나스닥 · {_h(upd)} 기준</p>
+<h1>{_h(k)} 공시 요약·위험 신호</h1><p class="sub">{_h(ko + ' · ' if ko else '')}{_h(n)} · 나스닥 · {_h(upd)} 기준</p>
 <div class="big {'dn' if (chg or 0) < 0 else 'up'}">{'' if chg is None else ('+' if chg >= 0 else '') + f'{chg:.1f}%'}</div>
 <p>{_h(desc)}</p>"""]
     if flags:
         out.append('<div class="chips">' + "".join(f"<span>{_h(x)}</span>" for x in flags) + "</div>")
     out.append('<div class="g">' + "".join(f"<div><b>{a}</b>{_h(b)}</div>" for a, b in g) + "</div>")
+    facts = []
+    if f.get("ind"):
+        facts.append(f"업종: {f['ind']}")
+    if f.get("run") is not None and f.get("ocf", 0) < 0:
+        facts.append(f"지금 현금과 영업 현금 흐름으로 보면 약 {f['run']:.0f}개월 버틸 수 있어요" if f["run"] < 36 else "현금이 3년 넘게 버틸 만큼 있어요")
+    if f.get("b1") and f.get("b1s"):
+        facts.append(f"{f['b1s'][:4]}.{f['b1s'][5:7]}.{f['b1s'][8:10]}부터 주가가 1달러 미만이에요 (나스닥은 30거래일 연속 1달러 미만이면 경고를 보내요)")
+    if f.get("rsy"):
+        facts.append("최근 1년 주식병합: " + ", ".join(f"{x['d'][:10].replace('-', '.')} ({x['r']}:1)" for x in f["rsy"][-3:]))
+    if f.get("o12"):
+        facts.append(f"최근 1년 증자 관련 서류 {f['o12']}번")
+    if f.get("war"):
+        facts.append(f"워런트 약 {_kshares(f['war'])}" + (f" (평균 행사가 ${f['warp']:.4g})" if f.get("warp") else "") + " — 행사되면 주식 수가 늘어요")
+    if f.get("pdn"):
+        facts.append(f"최근 1년 급등 후 급락 이력 {f['pdn']}번" + (f", 그중 {f['pdo']}번은 고점 근처에 증자 서류가 있었어요" if f.get("pdo") else ""))
+    if facts:
+        out.append(f"<h2>{_h(k)} 한눈에 보기</h2><ul>" + "".join(f"<li>{_h(x)}</li>" for x in facts) + "</ul>")
     if f.get("dr") and f.get("dl", 0) >= 2:
         out.append(f"<h2>{_h(k)} 유상증자 위험 근거</h2><ul>" + "".join(f"<li>{_h(x)}</li>" for x in f["dr"]) + "</ul>")
     if f.get("pr") and f.get("pl", 0) >= 2:
