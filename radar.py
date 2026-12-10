@@ -3352,6 +3352,8 @@ nav.mn a[aria-current=page]{border-color:var(--red)}nav.mn a.pro-l{border:0;colo
 .sbox button{font:800 16px "Noto Sans KR",system-ui,sans-serif;padding:12px 20px;background:var(--ink);color:var(--bg);border:0;cursor:pointer}
 .feat{list-style:none;margin:0;padding:0;border-top:3px solid var(--ink)}.feat li{display:grid;grid-template-columns:2.2em minmax(0,1fr);gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}
 .feat b.n{font:800 22px Archivo,system-ui,sans-serif;color:var(--red)}
+.back .hero .lead,.back .hero .feat{display:none}.back .hero h1{font-size:clamp(22px,3vw,30px);margin:4px 0 0}.back .hero{gap:0}
+.intro-t{display:none}.back .intro-t{display:inline;font-size:13px;font-weight:400;margin-left:8px;color:var(--mut)}
 .hl{display:grid;grid-template-columns:repeat(auto-fit,minmax(16em,1fr));gap:24px;margin-top:34px}
 .hl ol{list-style:none;margin:0;padding:0}.hl li{display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid var(--line);font-size:15px}
 .hl a{color:var(--ink);text-decoration:none;font-weight:800;font-family:Archivo,"Noto Sans KR",system-ui,sans-serif}.hl a:hover{color:var(--red)}
@@ -3376,7 +3378,7 @@ footer{background:var(--ink);color:var(--bg)}footer p{margin:0 0 8px;font-size:1
 <section data-v="home" hidden>
  <div class="hero">
   <div><div class="mut" id="upd"></div>
-   <h1>나스닥 소형주, 공시부터 한국어로</h1>
+   <h1>나스닥 소형주, 공시부터 한국어로<a class="intro-t" href="#" onclick="document.documentElement.classList.remove('back');return false">소개 보기</a></h1>
    <p class="lead">스톡시는 시가총액 1억 달러 미만 나스닥 기업의 공시를 매일 읽고, 한국어 한 줄 요약과 호재·악재, 오늘 변동, 공매도, 워런트, 매집 신호를 한 화면에 정리해요.</p>
   </div>
   <ul class="feat">
@@ -3480,6 +3482,7 @@ footer{background:var(--ink);color:var(--bg)}footer p{margin:0 0 8px;font-size:1
 <p><a href="#terms" style="color:inherit">용어 사전</a> · <a href="#pro" style="color:inherit">스톡시 Pro</a> · 단축키: <b>/</b> 누르면 종목 검색</p>
 <p>출처: 미국 증권거래위원회(SEC) EDGAR, FINRA(공매도 잔고·일별 공매도 거래량), Nasdaq(상장 목록·시가총액·주가). 데이터는 지연되거나 누락·오류가 있을 수 있으니 원문을 확인하세요.</p></div></footer>
 <script>
+try{if(localStorage.getItem('seen'))document.documentElement.classList.add('back');localStorage.setItem('seen','1')}catch(e){}
 {
 const D=__DATA__,T=D.th;
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
