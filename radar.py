@@ -1239,6 +1239,10 @@ def acc_scan(firms, buckets):
         print("    아직 끝난 30분 칸이 없어요")
         return
     day = session_day()
+    for f in firms.values():  # 지난 거래일 매집 기록은 지워요 (오늘 확인 대상에서 빠진 종목에 남아 있던 것)
+        if f.get("accd") and f["accd"] != day:
+            for x in ("accd", "accw", "al", "alday", "acc"):
+                f.pop(x, None)
     pick = sorted([f for f in firms.values() if f.get("tabs") is not None], key=lambda f: -f["tabs"])[:ACC_TOP]
     jobs = [(f, b) for f in pick for b in buckets]
     print(f"    큰 정수 체결(매집 신호) 확인 중 ({len(pick)}곳 × 30분 칸 {len(buckets)}개, {day})...")
