@@ -32,6 +32,7 @@ MAX_DOCS = 250             # 본문을 읽고 요약할 최대 공시 수 (최�
 PRICE_DAYS = 20            # 변동성을 계산할 거래일 수
 VOL_HI = 10                # 오늘 등락률이 ±이 % 이상이면 강조
 SITE = "스톡시"            # 사이트 공식 이름
+PUBLIC = os.environ.get("PUBLIC", "no") == "yes"  # yes면 구글·네이버 검색에 노출 (베타 동안은 숨김)
 PRO_PRICE = "월 4,900원"   # Pro 안내에 보여줄 가격 (예정)
 PRO_URL = ""               # 결제·신청 페이지 주소. 비워 두면 Pro 버튼이 "준비 중"으로 보여요
 # 사이트를 닫아도 오는 알림(웹 푸시). 알림 보내기는 GitHub Secrets의 ONESIGNAL_KEY가 있어야 돼요
@@ -2775,6 +2776,22 @@ def track(data, mode):
     for k, o in h["op"].items():
         if k in F:
             F[k]["op"], F[k]["opd"] = o["p"], o["d"]
+    # 주간 리포트 재료: 이번 주(월~일, 한국 시간) 주요 공시·급등락·증자 위험을 쌓아 둬요
+    y, w, _ = now.isocalendar()
+    wk = f"{y}-W{w:02d}"
+    rep = h.setdefault("wr", {}).setdefault(wk, {"it": {}, "mv": {}})
+    for i in data["items"]:
+        if abs(i.get("p") or 0) >= 2:
+            rep["it"][i["a"]] = {"k": i["k"], "d": i["d"], "p": i["p"], "w": i.get("w") or "", "sm": (i.get("sm") or i.get("e") or "")[:180]}
+    for f in data["firms"]:
+        c = f.get("tchg") if f.get("tchg") is not None else f.get("dchg")
+        if c is not None and abs(c) >= 30:
+            old = rep["mv"].get(f["k"])
+            if not old or abs(c) > abs(old["c"]):
+                rep["mv"][f["k"]] = {"c": round(c, 1), "d": today, "n": f.get("n") or ""}
+    rep["dl"] = sorted(f["k"] for f in data["firms"] if f.get("dl", 0) >= 2)
+    h["wr"] = {k: v for k, v in sorted(h["wr"].items())[-26:]}  # 반년치만
+    data["_wr"] = h["wr"]
     extra = list(data.get("earn") or []) + list(data.get("bio") or [])  # 실적 발표·바이오 일정 (전체 갱신 때 새로 받아요)
     for k, lst in (h.get("spl") or {}).items():  # nasdaq 분할 캘린더의 다가오는 주식병합
         if k in F:
@@ -2922,13 +2939,179 @@ def write_site(data, out):
     os.makedirs(folder, exist_ok=True)
     data["push"] = {"app": PUSH_APP, "max": PUSH_WATCH} if PUSH_APP else None
     pwa(folder)
+    wr = data.pop("_wr", None)
     js = json.dumps(compact(data), ensure_ascii=False, separators=(",", ":"))
     with open(os.path.join(folder, "data.json"), "w", encoding="utf-8") as f:
         f.write(js)  # 30분 갱신 때 이 파일을 불러와서 가격·매집 신호만 바꿔요
     path = os.path.join(folder, "index.html")
     with open(path, "w", encoding="utf-8") as f:
-        f.write(TEMPLATE.replace("__DATA__", js.replace("</", "<\\/")))
+        f.write(TEMPLATE.replace("__ROBOTS__", "" if PUBLIC else '<meta name="robots" content="noindex,nofollow">')
+                .replace("__DATA__", js.replace("</", "<\\/")))
+    try:
+        if wr:
+            weekly_pages(wr, folder, data)
+        seo_pages(data, folder)
+    except Exception as e:
+        print("    ※ 검색 노출 페이지를 만들지 못했어요:", e)
     return path
+
+
+# ───────────── 검색 노출용 종목별 페이지 (구글·네이버에서 "티커 공시"로 찾아오게) ─────────────
+SEO_CSS = """*{box-sizing:border-box}body{margin:0;background:#fff;color:#111;font:16px/1.65 'Pretendard','Apple SD Gothic Neo','Noto Sans KR',system-ui,sans-serif}
+main{max-width:760px;margin:0 auto;padding:20px max(5vw,16px) 60px}a{color:#c8102e}
+header{display:flex;justify-content:space-between;align-items:center;border-bottom:3px solid #111;padding-bottom:10px}
+header a{color:#111;text-decoration:none;font-weight:800;font-size:20px}header a b{color:#c8102e}
+h1{font-size:clamp(26px,5vw,38px);line-height:1.15;margin:22px 0 4px;letter-spacing:-.02em}h2{font-size:20px;margin:30px 0 8px;border-top:2px solid #111;padding-top:12px}
+.sub{color:#555;margin:0 0 14px}.big{font-size:34px;font-weight:800}.dn{color:#c8102e}.up{color:#0a7d32}
+.chips span{display:inline-block;border:1px solid #c8102e;color:#c8102e;font-size:13px;padding:1px 7px;margin:0 6px 6px 0}
+.g{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 18px}.g div{border-top:1px solid #ddd;padding:8px 0}.g b{display:block;font-size:13px;color:#555;font-weight:500}
+ul{padding-left:20px}li{margin:4px 0}.it{border-top:1px solid #ddd;padding:10px 0}.it small{color:#555}
+.cta{display:inline-block;background:#111;color:#fff;text-decoration:none;padding:12px 18px;font-weight:700;margin:18px 0}
+.note{color:#666;font-size:13px;margin-top:30px}
+@media(prefers-color-scheme:dark){body{background:#111;color:#eee}header{border-color:#eee}header a{color:#eee}h2{border-color:#eee}.sub,.g b,.it small,.note{color:#aaa}.g div,.it{border-color:#333}.cta{background:#eee;color:#111}}"""
+
+
+def _h(x):
+    return (str(x if x is not None else "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;"))
+
+
+def _money(v):
+    if v is None:
+        return "–"
+    a = abs(v)
+    t = f"${a / 1e9:.2f}B" if a >= 1e9 else f"${a / 1e6:.1f}M" if a >= 1e6 else f"${a / 1e3:.0f}K"
+    return ("-" if v < 0 else "") + t
+
+
+def _kshares(v):
+    if not v:
+        return "–"
+    return f"{v / 1e8:.2f}억 주" if v >= 1e8 else f"{v / 1e4:,.0f}만 주"
+
+
+def _seo_page(f, items, base, upd):
+    k, n = f["k"], f.get("n") or f["k"]
+    its = sorted([i for i in items if i["k"] == k], key=lambda i: i["d"], reverse=True)[:8]
+    flags = []
+    if f.get("dl", 0) >= 2:
+        flags.append("유상증자 위험 높음")
+    if f.get("pl", 0) >= 2:
+        flags.append("공매도 몰림")
+    if f.get("s"):
+        flags.append(f["s"])
+    if f.get("b1"):
+        flags.append("1달러 미만")
+    px, chg = f.get("tpx") or f.get("px"), f.get("tchg") if f.get("tchg") is not None else f.get("dchg")
+    lead = [f"{n}({k})의 최근 SEC 공시를 한국어로 요약하고, 유상증자·공매도·상장폐지 위험 신호를 정리했어요."]
+    if its:
+        lead.append(f"가장 최근 공시는 {its[0]['d'][:4]}.{its[0]['d'][4:6]}.{its[0]['d'][6:]} {its[0].get('w') or its[0]['t'].split(' · ')[0]}예요.")
+    desc = " ".join(lead)
+    title = f"{k} 공시 요약·주가 위험 신호 ({n}) | {SITE}"
+    g = [("주가", f"${px:.4g}" if px else "–"), ("시가총액", _money(f.get("cap"))),
+         ("현금", _money(f.get("cash"))), ("발행주식 수", _kshares(f.get("sh"))),
+         ("공매도 잔고", f"{f['sipct']:.1f}%" if f.get("sipct") is not None else "–"),
+         ("최근 공모·사모가", f"${f['op']:.4g}" if f.get("op") else "–")]
+    out = [f"""<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+{'' if PUBLIC else '<meta name="robots" content="noindex,nofollow">'}<title>{_h(title)}</title><meta name="description" content="{_h(desc)}"><link rel="canonical" href="{base}s/{k}.html">
+<meta property="og:title" content="{_h(title)}"><meta property="og:description" content="{_h(desc)}"><meta property="og:type" content="article">
+<script type="application/ld+json">{json.dumps({"@context": "https://schema.org", "@type": "Article", "headline": title, "description": desc, "dateModified": upd, "inLanguage": "ko"}, ensure_ascii=False)}</script>
+<style>{SEO_CSS}</style></head><body><main>
+<header><a href="../">스톡<b>시</b></a><a href="../#s-{k}" style="font-size:14px;font-weight:600;color:#c8102e">앱에서 보기 →</a></header>
+<h1>{_h(k)} 공시 요약·위험 신호</h1><p class="sub">{_h(n)} · 나스닥 · {_h(upd)} 기준</p>
+<div class="big {'dn' if (chg or 0) < 0 else 'up'}">{'' if chg is None else ('+' if chg >= 0 else '') + f'{chg:.1f}%'}</div>
+<p>{_h(desc)}</p>"""]
+    if flags:
+        out.append('<div class="chips">' + "".join(f"<span>{_h(x)}</span>" for x in flags) + "</div>")
+    out.append('<div class="g">' + "".join(f"<div><b>{a}</b>{_h(b)}</div>" for a, b in g) + "</div>")
+    if f.get("dr") and f.get("dl", 0) >= 2:
+        out.append(f"<h2>{_h(k)} 유상증자 위험 근거</h2><ul>" + "".join(f"<li>{_h(x)}</li>" for x in f["dr"]) + "</ul>")
+    if f.get("pr") and f.get("pl", 0) >= 2:
+        out.append(f"<h2>{_h(k)} 공매도 신호</h2><ul>" + "".join(f"<li>{_h(x)}</li>" for x in f["pr"]) + "</ul>")
+    out.append(f"<h2>{_h(k)} 최근 공시 한국어 요약</h2>")
+    if its:
+        for i in its:
+            d = f"{i['d'][:4]}.{i['d'][4:6]}.{i['d'][6:]}"
+            out.append(f'<div class="it"><small>{d} · {_h(i["t"])}</small><br><b>{_h(i.get("w") or "")}</b> '
+                       f'{_h(i.get("sm") or i.get("e") or "")} <a href="{_h(i["u"])}" rel="nofollow">원문</a></div>')
+    else:
+        out.append("<p>최근 7일 안에 주요 공시가 없어요.</p>")
+    out.append(f"""<a class="cta" href="../#s-{k}">{_h(k)} 실시간 신호·알림 받기</a>
+<p class="note">{SITE}는 미국 SEC 공시와 공개 시세로 만든 정보 사이트예요. 매수·매도 추천이 아니고, 신호는 근거일 뿐 미래를 예측하지 않아요.</p>
+</main></body></html>""")
+    return "".join(out)
+
+
+def weekly_pages(wr, folder, data):
+    """주간 소형주 리포트: 그 주의 큰 호재·악재 공시, ±30% 이상 움직인 종목, 유상증자 위험 높은 종목"""
+    rd = os.path.join(folder, "r")
+    os.makedirs(rd, exist_ok=True)
+    robots = "" if PUBLIC else '<meta name="robots" content="noindex,nofollow">'
+    names = {f["k"]: f.get("n") or "" for f in data.get("firms") or []}
+    weeks = sorted(wr, reverse=True)
+
+    def head(t, d):
+        return (f'<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+                f'{robots}<title>{_h(t)}</title><meta name="description" content="{_h(d)}"><style>{SEO_CSS}</style></head><body><main>'
+                f'<header><a href="../">스톡<b>시</b></a><a href="./" style="font-size:14px;font-weight:600;color:#c8102e">주간 리포트 목록</a></header>')
+    for wk in weeks:
+        r = wr[wk]
+        y, w = wk.split("-W")
+        mon = datetime.fromisocalendar(int(y), int(w), 1)
+        span = f"{mon:%m.%d}~{mon + timedelta(days=6):%m.%d}"
+        it = sorted(r["it"].values(), key=lambda i: (-abs(i["p"]), i["d"]))
+        neg, pos = [i for i in it if i["p"] < 0][:12], [i for i in it if i["p"] > 0][:12]
+        mv = sorted(r["mv"].items(), key=lambda kv: -kv[1]["c"])
+        title = f"{y}년 {int(w)}주차({span}) 나스닥 소형주 주간 리포트 | {SITE}"
+        desc = (f"{span} 나스닥 소형주: 큰 악재 공시 {len(neg)}건, 큰 호재 공시 {len(pos)}건, ±30% 넘게 움직인 종목 {len(mv)}곳"
+                + (f" (최대 {mv[0][0]} {mv[0][1]['c']:+.0f}%)" if mv else "") + ". 한국어 요약.")
+        o = [head(title, desc), f"<h1>{int(w)}주차 소형주 리포트</h1><p class='sub'>{y}년 {span} · 시가총액 1억 달러 미만 나스닥 종목</p><p>{_h(desc)}</p>"]
+
+        def lst(rows):
+            return "".join(f'<div class="it"><small>{i["d"][4:6]}.{i["d"][6:]}</small> <a href="../s/{i["k"]}.html"><b>{_h(i["k"])}</b></a> '
+                           f'{_h(names.get(i["k"], ""))}<br><b>{_h(i["w"])}</b> {_h(i["sm"])}</div>' for i in rows) or "<p>없어요.</p>"
+        o.append("<h2>이번 주 큰 악재 공시</h2>" + lst(neg))
+        o.append("<h2>이번 주 큰 호재 공시</h2>" + lst(pos))
+        o.append("<h2>하루에 ±30% 넘게 움직인 종목</h2>" + ("<ul>" + "".join(
+            f'<li><a href="../s/{k}.html"><b>{_h(k)}</b></a> <span class="{"up" if v["c"] >= 0 else "dn"}">{v["c"]:+.1f}%</span> '
+            f'<small>({v["d"][5:].replace("-", ".")}) {_h(v["n"])}</small></li>' for k, v in mv[:30]) + "</ul>" if mv else "<p>없어요.</p>"))
+        if r.get("dl"):
+            o.append(f"<h2>유상증자 위험 높은 종목 ({len(r['dl'])}곳)</h2><p>" + " ".join(
+                f'<a href="../s/{k}.html">{_h(k)}</a>' for k in r["dl"]) + "</p>")
+        o.append(f'<a class="cta" href="../">스톡시에서 실시간으로 보기</a><p class="note">{SITE}는 SEC 공시와 공개 시세로 만든 정보 사이트예요. 매수·매도 추천이 아니에요.</p></main></body></html>')
+        with open(os.path.join(rd, f"{wk}.html"), "w", encoding="utf-8") as fh:
+            fh.write("".join(o))
+    with open(os.path.join(rd, "index.html"), "w", encoding="utf-8") as fh:
+        fh.write(head(f"나스닥 소형주 주간 리포트 | {SITE}", "매주 나스닥 소형주의 큰 공시와 급등락을 한국어로 정리해요.")
+                 + "<h1>주간 소형주 리포트</h1><ul>" + "".join(f'<li><a href="{wk}.html">{wk.replace("-W", "년 ")}주차</a></li>' for wk in weeks)
+                 + "</ul></main></body></html>")
+    print(f"    주간 리포트 {len(weeks)}주치를 만들었어요")
+
+
+def seo_pages(data, folder):
+    base = site_url() or "./"
+    upd = (data.get("updated") or "")[:16]
+    sd = os.path.join(folder, "s")
+    os.makedirs(sd, exist_ok=True)
+    firms, items = data.get("firms") or [], data.get("items") or []
+    for f in firms:
+        with open(os.path.join(sd, f"{f['k']}.html"), "w", encoding="utf-8") as fh:
+            fh.write(_seo_page(f, items, base, upd))
+    rows = "".join(f'<a href="{f["k"]}.html">{_h(f["k"])}</a> ' for f in sorted(firms, key=lambda f: f["k"]))
+    with open(os.path.join(sd, "index.html"), "w", encoding="utf-8") as fh:
+        fh.write(f"""<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+{'' if PUBLIC else '<meta name="robots" content="noindex,nofollow">'}<title>나스닥 소형주 전체 목록 · 공시 요약 | {SITE}</title><meta name="description" content="시가총액 1억 달러 미만 나스닥 소형주 {len(firms)}곳의 공시 한국어 요약과 유상증자·공매도·상장폐지 위험 신호.">
+<style>{SEO_CSS} .all a{{display:inline-block;margin:0 10px 6px 0}}</style></head><body><main><header><a href="../">스톡<b>시</b></a></header>
+<h1>나스닥 소형주 {len(firms)}곳</h1><p class="sub">종목을 누르면 공시 한국어 요약과 위험 신호를 볼 수 있어요.</p><div class="all">{rows}</div></main></body></html>""")
+    if base.startswith("http"):
+        day = upd[:10].replace(".", "-")
+        urls = [base, base + "s/"] + [f"{base}s/{f['k']}.html" for f in firms]
+        urls += [f"{base}r/{x}" for x in sorted(os.listdir(os.path.join(folder, "r")))] if os.path.isdir(os.path.join(folder, "r")) else []
+        with open(os.path.join(folder, "sitemap.xml"), "w", encoding="utf-8") as fh:
+            fh.write('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+                     + "".join(f"<url><loc>{u}</loc><lastmod>{day}</lastmod></url>\n" for u in urls) + "</urlset>\n")
+        with open(os.path.join(folder, "robots.txt"), "w", encoding="utf-8") as fh:
+            fh.write(f"User-agent: *\nAllow: /\nSitemap: {base}sitemap.xml\n" if PUBLIC else "User-agent: *\nDisallow: /\n")
+    print(f"    검색 노출 페이지 {len(firms)}개를 만들었어요")
 
 
 def pwa(folder):
@@ -3248,8 +3431,9 @@ def quick(out):
 TEMPLATE = r"""<!doctype html>
 <html lang="ko"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>스톡시</title>
-<meta name="robots" content="noindex,nofollow">
+<title>스톡시 · 나스닥 소형주 공시 한국어 요약·유상증자·공매도 신호</title>
+<meta property="og:title" content="스톡시 · 나스닥 소형주 공시를 한국어로"><meta property="og:description" content="공시 한국어 요약 · 유상증자 위험 · 공매도 몰림 · 급등 후 급락 이력">
+__ROBOTS__
 <link rel="manifest" href="manifest.json"><link rel="apple-touch-icon" href="icon-180.png">
 <meta name="theme-color" content="#111111"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="스톡시">
 <meta name="description" content="스톡시: 시가총액 1억 달러 미만 나스닥 기업의 공시 요약, 호재·악재, 오늘 변동, 공매도, 워런트를 한국어로 정리해요.">
@@ -3499,7 +3683,7 @@ footer{background:var(--ink);color:var(--bg)}footer p{margin:0 0 8px;font-size:1
 </div></main>
 <footer class="band"><div class="wrap">
 <p>스톡시는 공개된 공시와 데이터를 자동으로 정리해 보여주며 특정 종목의 매수·매도를 권유하지 않습니다. 호재·악재 표시와 빨간 강조는 정해진 규칙에 따른 표시일 뿐 투자 판단 기준이 아닙니다. 투자 판단과 그 결과의 책임은 투자자 본인에게 있으며, 원금 손실이 발생할 수 있습니다.</p>
-<p><a href="#terms" style="color:inherit">용어 사전</a> · <a href="#pro" style="color:inherit">스톡시 Pro</a> · 단축키: <b>/</b> 누르면 종목 검색</p>
+<p><a href="#terms" style="color:inherit">용어 사전</a> · <a href="#pro" style="color:inherit">스톡시 Pro</a> · <a href="s/" style="color:inherit">전체 종목 공시 요약 목록</a> · <a href="r/" style="color:inherit">주간 리포트</a> · 단축키: <b>/</b> 누르면 종목 검색</p>
 <p>출처: 미국 증권거래위원회(SEC) EDGAR, FINRA(공매도 잔고·일별 공매도 거래량), Nasdaq(상장 목록·시가총액·주가). 데이터는 지연되거나 누락·오류가 있을 수 있으니 원문을 확인하세요.</p></div></footer>
 <script>
 try{if(localStorage.getItem('seen'))document.documentElement.classList.add('back');localStorage.setItem('seen','1')}catch(e){}
