@@ -488,6 +488,24 @@ def live_quotes(tickers):
         for r in pool.map(one, miss):
             res.update(r)
     res = {k: v for k, v in res.items() if v[0] and v[1] is not None}
+
+    def yq(t):  # 나스닥에서 못 받은 종목은 야후 시세로 채워요
+        try:
+            m = json.loads(fetch(f"https://query1.finance.yahoo.com/v8/finance/chart/{t}?interval=1d&range=1d",
+                                 sec=False, timeout=PRICE_TIMEOUT))["chart"]["result"][0]["meta"]
+            px_, pc = m.get("regularMarketPrice"), m.get("chartPreviousClose") or m.get("previousClose")
+            if px_ and pc:
+                return {t: (float(px_), (px_ / pc - 1) * 100, m.get("regularMarketVolume"))}
+        except Exception as e:
+            LIVE_DIAG.setdefault("yahoo_error", str(e)[:150])
+        return {}
+    miss = [t for t in tickers if t not in res][:400]
+    if miss and len(res) >= len(tickers) // 3:
+        before = len(res)
+        with ThreadPoolExecutor(max_workers=PRICE_WORKERS) as pool:
+            for r in pool.map(yq, miss):
+                res.update(r)
+        print(f"    나스닥에 없던 {len(miss)}곳 중 {len(res) - before}곳은 야후 시세로 채웠어요")
     print(f"    실시간 시세 {len(res)}/{len(tickers)}곳" + (f" · 진단 {LIVE_DIAG}" if len(res) < len(tickers) // 2 else ""))
     return res
 
