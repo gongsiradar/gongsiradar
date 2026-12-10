@@ -3371,6 +3371,7 @@ nav.mn a[aria-current=page]{border-color:var(--red)}nav.mn a.pro-l{border:0;colo
 .feat{list-style:none;margin:0;padding:0;border-top:3px solid var(--ink)}.feat li{display:grid;grid-template-columns:2.2em minmax(0,1fr);gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}
 .feat b.n{font:800 22px Archivo,system-ui,sans-serif;color:var(--red)}
 .back .hero .lead,.back .hero .feat{display:none}.back .hero h1{font-size:clamp(22px,3vw,30px);margin:4px 0 0}.back .hero{gap:0}
+.dzc{display:inline-block;font-size:11px;line-height:1.3;padding:0 4px;border:1px solid var(--red);color:var(--red);margin-right:4px}
 .intro-t{display:none}.back .intro-t{display:inline;font-size:13px;font-weight:400;margin-left:8px;color:var(--mut)}
 .hl{display:grid;grid-template-columns:repeat(auto-fit,minmax(16em,1fr));gap:24px;margin-top:34px}
 .hl ol{list-style:none;margin:0;padding:0}.hl li{display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid var(--line);font-size:15px}
@@ -3726,7 +3727,8 @@ function home(){briefView();myStrip();
 const bad=f=>f.worst!=null&&f.worst<=-2?1:0;
 // 많이 움직인 종목 옆에, 최근 2일 안의 공시나 거래 정지를 '움직인 이유 후보'로 보여 줘요
 const RECENT=(()=>{const ds=(D.items||[]).map(i=>i.d).sort();const last=ds[ds.length-1];if(!last)return '';const t=new Date(+last.slice(0,4),+last.slice(4,6)-1,+last.slice(6,8)-2);return `${t.getFullYear()}${String(t.getMonth()+1).padStart(2,'0')}${String(t.getDate()).padStart(2,'0')}`})();
-const why=f=>{const it=(D.items||[]).filter(i=>i.k===f.k&&i.d>=RECENT).sort((a,b)=>b.d.localeCompare(a.d))[0];
+const why=f=>{const z=(f.tchg||0)>=20&&(f.s1||f.atm||f.dl>=2)?`<span class="dzc" title="최근 6개월 안에 증자 등록이나 실제 주식 판매가 있었거나 유상증자 위험이 높아요. 급등 뒤에 증자가 나오는 일이 잦아요">증자 수단 있음</span> `:'';return z+why0(f)};
+const why0=f=>{const it=(D.items||[]).filter(i=>i.k===f.k&&i.d>=RECENT).sort((a,b)=>b.d.localeCompare(a.d))[0];
  const h=(D.halts||[]).find(x=>x.k===f.k);
  if(it)return `<span title="움직인 이유 후보">공시 ${fd(it.d).slice(5)}: ${esc(it.w||it.t.split(' · ')[0])}</span>`;
  if(h)return `거래 정지 ${esc(h.at.slice(5).replace('-','.'))}`;
