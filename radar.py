@@ -3380,6 +3380,7 @@ nav.mn a[aria-current=page]{border-color:var(--red)}nav.mn a.pro-l{border:0;colo
 .ac.a3{background:var(--pos);border-color:var(--pos);color:#fff}.ac.a2{color:var(--pos);border-color:var(--pos)}
 .card{border-top:4px solid var(--ink);padding-top:16px;margin-top:22px}
 .ch{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;flex-wrap:wrap}
+@media(max-width:600px){.ch>div[style*="text-align:right"]{text-align:left!important;width:100%}}
 .ch .tk2{font:800 clamp(34px,5vw,52px)/1 Archivo,system-ui,sans-serif;font-stretch:112%}
 .big{font:800 clamp(40px,7vw,72px)/1 Archivo,system-ui,sans-serif;font-stretch:112%;font-variant-numeric:tabular-nums}
 .cg{display:grid;grid-template-columns:repeat(auto-fit,minmax(10.5em,1fr));gap:0 22px;margin:18px 0}.card a{color:var(--ink)}
