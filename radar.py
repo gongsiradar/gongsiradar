@@ -3268,8 +3268,8 @@ header.band{padding-block:14px;border-bottom:4px solid var(--ink)}
 h1{font-size:clamp(30px,4.4vw,46px);line-height:1.08;letter-spacing:-.02em;margin:0 0 6px;font-weight:800;word-break:keep-all}
 .top{display:grid;grid-template-columns:minmax(0,1fr);gap:28px}
 @media(min-width:960px){.top{grid-template-columns:minmax(0,7fr) minmax(0,5fr)}}
-.figs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-top:3px solid var(--ink);margin-top:16px}
-@media(max-width:600px){.figs{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.figs{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));border-top:3px solid var(--ink);margin-top:16px}
+@media(max-width:860px){.figs{grid-template-columns:repeat(3,minmax(0,1fr))}}@media(max-width:600px){.figs{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .fig{all:unset;cursor:pointer;padding:10px 8px 12px 0;border-bottom:1px solid var(--line);display:block}
 .fig .num{font-size:clamp(26px,3.6vw,38px);font-weight:800;line-height:1.1;color:var(--red)}
 .fig span{display:block;font-size:13px;color:var(--mut)}
@@ -3526,8 +3526,8 @@ const AL=['','관찰','매집 신호','강한 매집 신호'];
 const ac=f=>f.al>=2?`<span class="ac a${f.al}">${D.open?'최근':'마지막'} 30분 ${AL[f.al]}</span>`:f.alday?`<span class="ac">오늘 신호 ${f.alday}칸</span>`:'';
 const wl=w=>{const[h,m]=w.split(':');return `${kt(w)}~${kt(m==='30'?String(+h+1).padStart(2,'0')+':00':h+':30')}`};
 const F=D.firms,byCik={};D.items.forEach(i=>(byCik[i.cik]=byCik[i.cik]||[]).push(i));
-const hot={short:f=>f.pl===3,vol:f=>f.tabs!=null&&f.tabs>=T.vol,neg:f=>f.worst!=null&&f.worst<=-2,st:f=>!!f.s};
-const FIG=[['short','공매도 몰림 신호 높음'],['neg','주요 악재 공시 기업'],['vol',`오늘 ±${T.vol}% 이상 움직인 기업`],['st','나스닥 지정 기업']];
+const hot={short:f=>f.pl===3,vol:f=>f.tabs!=null&&f.tabs>=T.vol,neg:f=>f.worst!=null&&f.worst<=-2,st:f=>!!f.s,opb:f=>f.op&&f.tpx&&f.tpx<f.op};
+const FIG=[['short','공매도 몰림 신호 높음'],['neg','주요 악재 공시 기업'],['vol',`오늘 ±${T.vol}% 이상 움직인 기업`],['st','나스닥 지정 기업'],['opb','최근 공모가보다 아래']];
 let q='',fig='',onlyN=false,sk='cap',sd=1,page=0,open=null,ff='';const PER=50;
 function head(){
  $('upd').textContent=`갱신 ${D.updated} (한국 시간)`;
