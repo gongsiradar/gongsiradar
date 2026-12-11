@@ -511,6 +511,28 @@ def live_quotes(tickers):
     return res
 
 
+def use_live(firms, live):
+    """실시간 시세를 QUOTES에 넣어요. 우리가 가진 전날 종가(병합 반영)로 계산한 등락률과
+    100%p 넘게 어긋나면(병합 직후 전날 종가가 안 맞는 경우 등) 우리 계산을 써요."""
+    if len(live) < len(firms) // 3:
+        return
+    QUOTES.clear()
+    odd = []
+    byk = {f["k"]: f for f in firms.values()}
+    for k, (px_, pct, vol) in live.items():
+        f = byk.get(k) or {}
+        prev = f.get("px")
+        if prev and px_ and abs(pct - (px_ / prev - 1) * 100) > 100:
+            own = (px_ / prev - 1) * 100
+            odd.append(f"{k} {pct:+.0f}%→{own:+.0f}%")
+            pct = own
+        QUOTES[k] = (px_, pct)
+        if vol:
+            VOLS[k] = int(vol)
+    if odd:
+        print("    ※ 등락률이 전날 종가와 크게 어긋나 우리 계산으로 바꾼 종목: " + ", ".join(odd[:10]))
+
+
 def screener():
     d = json.loads(fetch(SCREENER, sec=False))
     out = {}
@@ -3369,12 +3391,7 @@ def quick(out):
         try:
             screener()
             live = live_quotes([f["k"] for f in firms.values()])
-            if len(live) >= len(firms) // 3:
-                QUOTES.clear()
-                for k, (px_, pct, vol) in live.items():
-                    QUOTES[k] = (px_, pct)
-                    if vol:
-                        VOLS[k] = int(vol)
+            use_live(firms, live)
             for f in firms.values():
                 q = QUOTES.get(f["k"])
                 if q and q[1] is not None:
@@ -3391,12 +3408,7 @@ def quick(out):
         except Exception as e:
             print("    ※ 현재 가격을 받지 못했어요:", e)
         live = live_quotes([f["k"] for f in firms.values()])
-        if len(live) >= len(firms) // 3:  # 실시간 시세가 충분히 오면 하루 늦은 목록 값 대신 써요
-            QUOTES.clear()
-            for k, (px_, pct, vol) in live.items():
-                QUOTES[k] = (px_, pct)
-                if vol:
-                    VOLS[k] = int(vol)
+        use_live(firms, live)  # 실시간 시세가 충분히 오면 하루 늦은 목록 값 대신 써요
         fresh = 0
         for f in firms.values():
             q = QUOTES.get(f["k"])
