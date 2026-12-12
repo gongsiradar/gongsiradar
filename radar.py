@@ -512,8 +512,8 @@ def live_quotes(tickers):
 
 
 def use_live(firms, live):
-    """실시간 시세를 QUOTES에 넣어요. 우리가 가진 전날 종가(병합 반영)로 계산한 등락률과
-    100%p 넘게 어긋나면(병합 직후 전날 종가가 안 맞는 경우 등) 우리 계산을 써요."""
+    """실시간 시세를 QUOTES에 넣어요. 우리가 가진 전날 종가로 계산한 등락률과 100%p 넘게 어긋나면
+    크기가 작은 쪽을 써요."""
     if len(live) < len(firms) // 3:
         return
     QUOTES.clear()
@@ -523,9 +523,12 @@ def use_live(firms, live):
         f = byk.get(k) or {}
         prev = f.get("px")
         if prev and px_ and abs(pct - (px_ / prev - 1) * 100) > 100:
+            # 어긋나면 크기가 작은 쪽을 믿어요: 병합 당일엔 우리 전날 종가가 병합 전 가격이라 우리 계산이 부풀고(BLNK),
+            # 시세 쪽 전날 종가가 안 맞으면 그쪽이 부풀어요(CNEY). 진짜 급등은 두 값이 같아서 여기 안 걸려요.
             own = (px_ / prev - 1) * 100
-            odd.append(f"{k} {pct:+.0f}%→{own:+.0f}%")
-            pct = own
+            if abs(own) < abs(pct):
+                odd.append(f"{k} {pct:+.0f}%→{own:+.0f}%")
+                pct = own
         QUOTES[k] = (px_, pct)
         if vol:
             VOLS[k] = int(vol)
