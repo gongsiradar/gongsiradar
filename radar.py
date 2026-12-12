@@ -511,7 +511,7 @@ def live_quotes(tickers):
     return res
 
 
-def use_live(firms, live):
+def use_live(firms, live, cal=None):
     """실시간 시세를 QUOTES에 넣어요. 우리가 가진 전날 종가로 계산한 등락률과 100%p 넘게 어긋나면
     크기가 작은 쪽을 써요."""
     if len(live) < len(firms) // 3:
@@ -519,9 +519,23 @@ def use_live(firms, live):
     QUOTES.clear()
     odd = []
     byk = {f["k"]: f for f in firms.values()}
+    et = et_now().strftime("%Y-%m-%d")
+    rs = {}  # 오늘 시행하는 주식병합: 우리 전날 종가를 병합 비율만큼 맞춰요
+    for c in cal or []:
+        if c.get("t") == "rs" and c.get("d") == et:
+            try:
+                a_, b_ = (float(x) for x in str(c.get("x") or "").split(":"))
+                if a_ > b_ > 0:
+                    rs[c["k"]] = a_ / b_
+            except ValueError:
+                pass
     for k, (px_, pct, vol) in live.items():
         f = byk.get(k) or {}
         prev = f.get("px")
+        pxd = f.get("pxd") or ""
+        pxd = f"{pxd[6:10]}-{pxd[0:2]}-{pxd[3:5]}" if len(pxd) == 10 and pxd[2] == "/" else pxd
+        if prev and k in rs and pxd < et:
+            prev *= rs[k]
         if prev and px_ and abs(pct - (px_ / prev - 1) * 100) > 100:
             # 어긋나면 크기가 작은 쪽을 믿어요: 병합 당일엔 우리 전날 종가가 병합 전 가격이라 우리 계산이 부풀고(BLNK),
             # 시세 쪽 전날 종가가 안 맞으면 그쪽이 부풀어요(CNEY). 진짜 급등은 두 값이 같아서 여기 안 걸려요.
@@ -3394,7 +3408,7 @@ def quick(out):
         try:
             screener()
             live = live_quotes([f["k"] for f in firms.values()])
-            use_live(firms, live)
+            use_live(firms, live, data.get("cal"))
             for f in firms.values():
                 q = QUOTES.get(f["k"])
                 if q and q[1] is not None:
@@ -3411,7 +3425,7 @@ def quick(out):
         except Exception as e:
             print("    ※ 현재 가격을 받지 못했어요:", e)
         live = live_quotes([f["k"] for f in firms.values()])
-        use_live(firms, live)  # 실시간 시세가 충분히 오면 하루 늦은 목록 값 대신 써요
+        use_live(firms, live, data.get("cal"))  # 실시간 시세가 충분히 오면 하루 늦은 목록 값 대신 써요
         fresh = 0
         for f in firms.values():
             q = QUOTES.get(f["k"])
