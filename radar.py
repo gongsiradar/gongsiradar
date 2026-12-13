@@ -32,9 +32,30 @@ MAX_DOCS = 250             # 본문을 읽고 요약할 최대 공시 수 (최�
 PRICE_DAYS = 20            # 변동성을 계산할 거래일 수
 VOL_HI = 10                # 오늘 등락률이 ±이 % 이상이면 강조
 SITE = "스톡시"            # 사이트 공식 이름
-PUBLIC = os.environ.get("PUBLIC", "no") == "yes"  # yes면 구글·네이버 검색에 노출 (베타 동안은 숨김)
+PUBLIC = os.environ.get("PUBLIC", "no") == "yes"
+# ───── 수익·통계 연결 (GitHub 저장소 변수에 넣으면 켜져요. 비어 있으면 아무것도 안 붙어요) ─────
+ADSENSE = os.environ.get("ADSENSE", "").strip()          # 애드센스 게시자 ID, 예: ca-pub-1234567890123456
+GOATCOUNTER = os.environ.get("GOATCOUNTER", "").strip()  # 방문자 세기(GoatCounter) 코드, 예: stocksi
+GSV = os.environ.get("GSV", "").strip()                  # 구글 서치 콘솔 확인 코드 (content="..." 안의 값)
+NSV = os.environ.get("NSV", "").strip()                  # 네이버 서치어드바이저 확인 코드
+
+
+def head_extra():
+    """모든 페이지 <head>에 넣는 것: 검색 사이트 확인 태그, 광고, 방문자 세기"""
+    h = "" if PUBLIC else '<meta name="robots" content="noindex,nofollow">'
+    if GSV:
+        h += f'<meta name="google-site-verification" content="{GSV}">'
+    if NSV:
+        h += f'<meta name="naver-site-verification" content="{NSV}">'
+    if ADSENSE:
+        h += (f'<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client={ADSENSE}" '
+              'crossorigin="anonymous"></script>')
+    if GOATCOUNTER:
+        h += f'<script data-goatcounter="https://{GOATCOUNTER}.goatcounter.com/count" async src="https://gc.zgo.at/count.js"></script>'
+    return h  # yes면 구글·네이버 검색에 노출 (베타 동안은 숨김)
 PRO_PRICE = "월 4,900원"   # Pro 안내에 보여줄 가격 (예정)
-PRO_URL = ""               # 결제·신청 페이지 주소. 비워 두면 Pro 버튼이 "준비 중"으로 보여요
+PRO_YEAR = "49,000원 (두 달 무료)"  # 1년 결제 가격 (예정)
+PRO_URL = os.environ.get("PRO_URL", "")               # 결제·신청 페이지 주소. 비워 두면 Pro 버튼이 "준비 중"으로 보여요
 # 사이트를 닫아도 오는 알림(웹 푸시). 알림 보내기는 GitHub Secrets의 ONESIGNAL_KEY가 있어야 돼요
 PUSH_APP = os.environ.get("ONESIGNAL_APP_ID", "").strip() or "dcf4c2a6-12af-4180-bdf0-a4faabd9c442"  # 공개돼도 되는 앱 ID (사이트에 원래 보여요)
 PUSH_KEY = os.environ.get("ONESIGNAL_KEY", "").strip()
@@ -2425,7 +2446,7 @@ def build(firms, filings, meta, texts, short_days, si_date=None):
         firm["dz"], firm["dl"], firm["dr"] = dilution(firm)
     rows.sort(key=lambda r: (r["d"], r["a"]), reverse=True)
     return {"updated": datetime.now(KST).strftime("%Y.%m.%d %H:%M"), "days": DAYS,
-            "short_days": short_days, "si_date": si_date, "etk": etk(), "max": MAX_CAP, "open": market_open(), "site": SITE, "pro": {"price": PRO_PRICE, "url": PRO_URL},
+            "short_days": short_days, "si_date": si_date, "etk": etk(), "max": MAX_CAP, "open": market_open(), "site": SITE, "pro": {"price": PRO_PRICE, "url": PRO_URL, "year": PRO_YEAR},
             "th": {"war": HIGH_WARRANT, "short": SIG["sv_hi"], "si": SIG["si_hi"], "vol": VOL_HI},
             "firms": sorted(firms.values(), key=lambda f: f["k"]), "items": rows}
 
@@ -2610,9 +2631,9 @@ def watchers(k):
 
 
 def opt(flag):
-    """설정 이름표 o 에 flag(s=강한 공시, a=매집, b=아침 브리핑)가 들어 있는 사람. 값은 글자를 정렬한 조합(예: 'abs')"""
+    """설정 이름표 o 에 flag(s=강한 공시, a=매집, b=아침 브리핑, p=Pro 출시 알림)가 들어 있는 사람. 값은 글자를 정렬한 조합(예: 'abs')"""
     from itertools import combinations
-    vals = ["".join(c) for n in (1, 2, 3) for c in combinations("abs", n)]
+    vals = ["".join(c) for n in (1, 2, 3, 4) for c in combinations("abps", n)]
     return _or([{"field": "tag", "key": "o", "relation": "=", "value": v} for v in vals if flag in v])
 
 
@@ -2993,7 +3014,7 @@ def write_site(data, out):
         f.write(js)  # 30분 갱신 때 이 파일을 불러와서 가격·매집 신호만 바꿔요
     path = os.path.join(folder, "index.html")
     with open(path, "w", encoding="utf-8") as f:
-        f.write(TEMPLATE.replace("__ROBOTS__", "" if PUBLIC else '<meta name="robots" content="noindex,nofollow">')
+        f.write(TEMPLATE.replace("__ROBOTS__", head_extra())
                 .replace("__DATA__", js.replace("</", "<\\/")))
     try:
         if wr:
@@ -3061,7 +3082,7 @@ def _seo_page(f, items, base, upd):
          ("공매도 잔고", f"{f['sipct']:.1f}%" if f.get("sipct") is not None else "–"),
          ("최근 공모·사모가", f"${f['op']:.4g}" if f.get("op") else "–")]
     out = [f"""<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-{'' if PUBLIC else '<meta name="robots" content="noindex,nofollow">'}<title>{_h(title)}</title><meta name="description" content="{_h(desc)}"><link rel="canonical" href="{base}s/{k}.html">
+{head_extra()}<title>{_h(title)}</title><meta name="description" content="{_h(desc)}"><link rel="canonical" href="{base}s/{k}.html">
 <meta property="og:title" content="{_h(title)}"><meta property="og:description" content="{_h(desc)}"><meta property="og:type" content="article">
 <script type="application/ld+json">{json.dumps({"@context": "https://schema.org", "@type": "Article", "headline": title, "description": desc, "dateModified": upd, "inLanguage": "ko"}, ensure_ascii=False)}</script>
 <style>{SEO_CSS}</style></head><body><main>
@@ -3079,8 +3100,11 @@ def _seo_page(f, items, base, upd):
         facts.append(f"지금 현금과 영업 현금 흐름으로 보면 약 {f['run']:.0f}개월 버틸 수 있어요" if f["run"] < 36 else "현금이 3년 넘게 버틸 만큼 있어요")
     if f.get("b1") and f.get("b1s"):
         facts.append(f"{f['b1s'][:4]}.{f['b1s'][5:7]}.{f['b1s'][8:10]}부터 주가가 1달러 미만이에요 (나스닥은 30거래일 연속 1달러 미만이면 경고를 보내요)")
-    if f.get("rsy"):
-        facts.append("최근 1년 주식병합: " + ", ".join(f"{x['d'][:10].replace('-', '.')} ({x['r']}:1)" for x in f["rsy"][-3:]))
+    yago = (datetime.now(KST) - timedelta(days=365)).strftime("%Y-%m-%d")
+    rsy = sorted([x for x in f.get("rsy") or [] if (x.get("d") or "") >= yago], key=lambda x: x["d"])
+    rsx = lambda x: f"{x['d'][:10].replace('-', '.')}" + (f" ({x['r']}:1)" if x.get("r") else "")
+    if rsy:
+        facts.append("최근 1년 주식병합: " + ", ".join(rsx(x) for x in rsy[-3:]))
     if f.get("o12"):
         facts.append(f"최근 1년 증자 관련 서류 {f['o12']}번")
     if f.get("war"):
@@ -3093,6 +3117,26 @@ def _seo_page(f, items, base, upd):
         out.append(f"<h2>{_h(k)} 유상증자 위험 근거</h2><ul>" + "".join(f"<li>{_h(x)}</li>" for x in f["dr"]) + "</ul>")
     if f.get("pr") and f.get("pl", 0) >= 2:
         out.append(f"<h2>{_h(k)} 공매도 신호</h2><ul>" + "".join(f"<li>{_h(x)}</li>" for x in f["pr"]) + "</ul>")
+    # 자주 묻는 질문 (검색 결과에 질문·답으로 뜰 수 있게)
+    nm = ko or n
+    faq = []
+    if f.get("dl", 0) >= 2:
+        faq.append((f"{k} 유상증자 가능성이 있나요?", f"{nm}은(는) 유상증자 위험이 높게 나와요. 근거: " + "; ".join((f.get("dr") or [])[:3]) + "."))
+    elif f.get("dl") is not None:
+        faq.append((f"{k} 유상증자 가능성이 있나요?", f"지금 공시와 재무로 보면 {nm}은(는) 스톡시의 '유상증자 위험 높음' 기준에 들지 않아요."
+                    + (f" 다만 {f['opd'][:4]}.{f['opd'][4:6]}.{f['opd'][6:]}에 주당 ${f['op']:.4g}로 주식을 팔았다는 공시가 있었어요." if f.get("op") and f.get("opd") else "")
+                    + " 새 증자 서류가 나오면 30분~1시간 안에 반영돼요."))
+    if f.get("b1") and f.get("b1s"):
+        faq.append((f"{k} 상장폐지 위험이 있나요?", f"{nm}의 주가는 {f['b1s'][:10].replace('-', '.')}부터 1달러 미만이에요. 나스닥은 30거래일 연속 1달러 미만이면 상장요건 미달을 통지하고, 보통 180일 안에 10거래일 연속 1달러 이상을 회복해야 해요."))
+    if rsy:
+        faq.append((f"{k} 주식병합(역분할)을 했나요?", f"최근 1년 동안 {len(rsy)}번 했어요: " + ", ".join(rsx(x) for x in rsy[-3:]) + "."))
+    if its:
+        i0 = its[0]
+        faq.append((f"{k} 최근 공시는 뭐예요?", f"{i0['d'][:4]}.{i0['d'][4:6]}.{i0['d'][6:]} {i0.get('w') or i0['t'].split(' · ')[0]}: {(i0.get('sm') or i0.get('e') or '')[:160]}"))
+    if faq:
+        out.append(f"<h2>{_h(k)} 자주 묻는 질문</h2>" + "".join(f"<h3 style='font-size:16px;margin:14px 0 2px'>{_h(q)}</h3><p style='margin:0'>{_h(a)}</p>" for q, a in faq))
+        out.append('<script type="application/ld+json">' + json.dumps({"@context": "https://schema.org", "@type": "FAQPage", "mainEntity": [
+            {"@type": "Question", "name": q, "acceptedAnswer": {"@type": "Answer", "text": a}} for q, a in faq]}, ensure_ascii=False).replace("</", "<\\/") + "</script>")
     out.append(f"<h2>{_h(k)} 최근 공시 한국어 요약</h2>")
     if its:
         for i in its:
@@ -3111,7 +3155,7 @@ def weekly_pages(wr, folder, data):
     """주간 소형주 리포트: 그 주의 큰 호재·악재 공시, ±30% 이상 움직인 종목, 유상증자 위험 높은 종목"""
     rd = os.path.join(folder, "r")
     os.makedirs(rd, exist_ok=True)
-    robots = "" if PUBLIC else '<meta name="robots" content="noindex,nofollow">'
+    robots = head_extra()
     names = {f["k"]: f.get("n") or "" for f in data.get("firms") or []}
     weeks = sorted(wr, reverse=True)
 
@@ -3131,6 +3175,18 @@ def weekly_pages(wr, folder, data):
         desc = (f"{span} 나스닥 소형주: 큰 악재 공시 {len(neg)}건, 큰 호재 공시 {len(pos)}건, ±30% 넘게 움직인 종목 {len(mv)}곳"
                 + (f" (최대 {mv[0][0]} {mv[0][1]['c']:+.0f}%)" if mv else "") + ". 한국어 요약.")
         o = [head(title, desc), f"<h1>{int(w)}주차 소형주 리포트</h1><p class='sub'>{y}년 {span} · 시가총액 1억 달러 미만 나스닥 종목</p><p>{_h(desc)}</p>"]
+        key = []  # 이번 주 핵심 세 줄
+        if mv:
+            key.append(f"가장 크게 오른 종목은 {mv[0][0]}({_h(mv[0][1]['n'])}) {mv[0][1]['c']:+.0f}%예요.")
+            dn = [x for x in mv if x[1]["c"] < 0]
+            if dn:
+                key.append(f"가장 크게 내린 종목은 {dn[-1][0]} {dn[-1][1]['c']:+.0f}%예요.")
+        if neg:
+            key.append(f"가장 무거운 악재는 {neg[0]['k']}의 '{_h(neg[0]['w'])}'이에요.")
+        if r.get("ht"):
+            key.append(f"이번 주 거래 정지는 {len(r['ht'])}건이에요.")
+        if key:
+            o.append("<h2>이번 주 핵심</h2><ul>" + "".join(f"<li>{x}</li>" for x in key[:4]) + "</ul>")
 
         def lst(rows):
             return "".join(f'<div class="it"><small>{i["d"][4:6]}.{i["d"][6:]}</small> <a href="../s/{i["k"]}.html"><b>{_h(i["k"])}</b></a> '
@@ -3173,7 +3229,7 @@ def seo_pages(data, folder):
     rows = "".join(f'<a href="{f["k"]}.html">{_h(f["k"])}</a> ' for f in sorted(firms, key=lambda f: f["k"]))
     with open(os.path.join(sd, "index.html"), "w", encoding="utf-8") as fh:
         fh.write(f"""<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-{'' if PUBLIC else '<meta name="robots" content="noindex,nofollow">'}<title>나스닥 소형주 전체 목록 · 공시 요약 | {SITE}</title><meta name="description" content="시가총액 1억 달러 미만 나스닥 소형주 {len(firms)}곳의 공시 한국어 요약과 유상증자·공매도·상장폐지 위험 신호.">
+{head_extra()}<title>나스닥 소형주 전체 목록 · 공시 요약 | {SITE}</title><meta name="description" content="시가총액 1억 달러 미만 나스닥 소형주 {len(firms)}곳의 공시 한국어 요약과 유상증자·공매도·상장폐지 위험 신호.">
 <style>{SEO_CSS} .all a{{display:inline-block;margin:0 10px 6px 0}}</style></head><body><main><header><a href="../">스톡<b>시</b></a></header>
 <h1>나스닥 소형주 {len(firms)}곳</h1><p class="sub">종목을 누르면 공시 한국어 요약과 위험 신호를 볼 수 있어요.</p><div class="all">{rows}</div></main></body></html>""")
     if base.startswith("http"):
@@ -3183,6 +3239,9 @@ def seo_pages(data, folder):
         with open(os.path.join(folder, "sitemap.xml"), "w", encoding="utf-8") as fh:
             fh.write('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
                      + "".join(f"<url><loc>{u}</loc><lastmod>{day}</lastmod></url>\n" for u in urls) + "</urlset>\n")
+        if ADSENSE:  # 광고 판매자 확인 파일 (사이트 맨 위 주소에 있어야 효력이 있어요)
+            with open(os.path.join(folder, "ads.txt"), "w", encoding="utf-8") as fh:
+                fh.write(f"google.com, {ADSENSE.replace('ca-', '')}, DIRECT, f08c47fec0942fa0\n")
         with open(os.path.join(folder, "robots.txt"), "w", encoding="utf-8") as fh:
             fh.write(f"User-agent: *\nAllow: /\nSitemap: {base}sitemap.xml\n" if PUBLIC else "User-agent: *\nDisallow: /\n")
     print(f"    검색 노출 페이지 {len(firms)}개를 만들었어요")
@@ -3577,6 +3636,8 @@ td.sum{max-width:20em}
 .hr{display:flex;gap:14px;align-items:center}.pro-l{font:800 14px "Noto Sans KR",system-ui,sans-serif;color:#fff;background:var(--red);padding:6px 12px;text-decoration:none}
 .pro{margin-top:36px}.pg2{display:grid;grid-template-columns:minmax(0,1fr);gap:24px}@media(min-width:860px){.pg2{grid-template-columns:minmax(0,3fr) minmax(0,2fr)}}
 .pl{margin:0;padding-left:20px;line-height:1.9}.pc{border:2px solid var(--ink);padding:18px}.pp{font:800 32px Archivo,"Noto Sans KR",system-ui,sans-serif;font-stretch:112%}
+.pb3{display:block;width:100%;margin-top:8px;padding:11px;background:none;border:2px solid var(--ink);color:var(--ink);font:700 15px "Noto Sans KR",system-ui,sans-serif;cursor:pointer}.pb3[aria-pressed=true]{border-color:var(--red);color:var(--red)}
+.tw{overflow-x:auto}.pt{border-collapse:collapse;width:100%}.pt td,.pt th{border-top:1px solid var(--line,#ddd);padding:8px 6px;text-align:left}.pt th{font-size:13px}
 .pb2{display:block;text-align:center;font:800 16px "Noto Sans KR",system-ui,sans-serif;padding:13px;background:var(--red);color:#fff;text-decoration:none;border:0;width:100%}
 .pb2[aria-disabled=true]{background:var(--soft);color:var(--mut);cursor:default}
 nav.mn{display:flex;gap:4px;flex-wrap:wrap}nav.mn a{color:var(--ink);text-decoration:none;font-weight:600;font-size:15px;padding:7px 11px;border-bottom:3px solid transparent}
@@ -3730,9 +3791,21 @@ footer{background:var(--ink);color:var(--bg)}footer p{margin:0 0 8px;font-size:1
 <section data-v="pro" hidden><div class="pro sec" style="margin-top:0"><div class="pg2">
  <div><h2>스톡시 Pro</h2><p class="mut" style="margin:0 0 10px">무료 화면은 그대로 쓸 수 있어요. Pro는 놓치기 쉬운 공시를 먼저 알려주는 기능이에요.</p>
  <ul class="pl"><li><b>호재·악재 강도 7단계</b> (강한 악재 ~ 강한 호재)와 강도 근거</li><li>강한 것만 골라 보기 필터</li><li>관심 종목 알림 5개 → 30개, 알림에도 강도 표시</li><li>유상증자 위험 근거 변화 알림 (현금·선반 등록·증자 서류가 새로 생기면)</li><li>미국 장중 더 자주 갱신</li><li>종목별 공매도 잔고·호재·악재 이력 그래프</li></ul></div>
- <div class="pc"><div class="pp" id="pp"></div><div class="mut" style="margin-bottom:12px">예정 가격 · 언제든 해지 가능하게 만들 예정이에요</div><div id="pbtn"></div>
+ <div class="pc"><div class="pp" id="pp"></div><div class="mut" style="margin-bottom:4px">예정 가격 · 언제든 해지 가능하게 만들 예정이에요</div>
+ <div class="mut" style="margin-bottom:12px" id="pyr"></div><div id="pbtn"></div>
+ <button class="pb3" id="pnot" type="button">Pro 나오면 알림 받기</button><div class="mut" id="pmsg" style="font-size:13px;margin-top:6px"></div>
  <p class="mut" style="margin:12px 0 0;font-size:13px">Pro도 투자 권유나 종목 추천이 아니에요. 공시 정보를 더 빨리 정리해 알려주는 서비스예요.</p></div>
-</div></div></section>
+</div>
+<h2 style="margin-top:28px">무료와 Pro 비교</h2><div class="tw"><table class="pt"><tr><th></th><th>무료</th><th>Pro</th></tr>
+<tr><td>공시 한국어 요약</td><td>✓</td><td>✓</td></tr>
+<tr><td>호재·악재 표시</td><td>호재·악재·중립</td><td><b>7단계 강도 + 근거</b></td></tr>
+<tr><td>관심 종목 알림</td><td>5개</td><td><b>30개</b></td></tr>
+<tr><td>유상증자 위험</td><td>높음 표시</td><td><b>근거가 새로 생기면 알림</b></td></tr>
+<tr><td>매집 신호·급등 후 급락 이력</td><td>✓</td><td>✓</td></tr>
+<tr><td>장중 갱신</td><td>약 20분마다</td><td><b>더 자주</b></td></tr>
+<tr><td>공매도 잔고·호재·악재 이력 그래프</td><td>–</td><td>✓</td></tr>
+<tr><td>광고</td><td>있을 수 있어요</td><td><b>없음</b></td></tr></table></div>
+</div></section>
 <div class="sec" style="margin-top:32px" id="how"><h2>숫자 읽는 법</h2>
 <p class="mut" style="margin:0 0 6px"><b>매집 신호 (베타)</b>는 미국 장중 30분마다, 오늘 많이 움직인 상위 200개 종목의 지난 30분 체결(nasdaq.com, 나스닥 거래소 체결만)을 확인해요. 1만 주 이상이면서 천 주 단위로 딱 떨어지는 큰 체결이 3번 이상이고 3분의 2 이상이 직전 체결가보다 같거나 높은 가격이면 "매집 신호", 6번 이상이거나 같은 크기가 3번 이상 반복되면 "강한 매집 신호"예요. 또 1만 주 이상 체결이 단위와 상관없이 똑같은 수량으로 2번 반복되면 "매집 신호", 3번 이상이면 "강한 매집 신호"로 봐요(예: 13,245주가 두 번). <b>지금은 나스닥이 체결 목록을 주지 않아서</b>, 대신 1분봉으로 봐요: 가격은 1% 안쪽으로만 움직였는데 1분 거래량이 그날 보통의 8배·1만 주 이상 터진 분이 30분 안에 3번 이상(그중 3분의 2 이상이 오르거나 같은 가격으로 끝남)이면 "매집 신호", 5번 이상이면 "강한 매집 신호"예요. 종목 카드에서 오늘의 30분 칸별 기록을 볼 수 있어요. 누가 샀는지는 알 수 없고, 다른 거래소·장외 체결은 빠져 있으며, GitHub 자동 실행이 몇 분~수십 분 늦게 돌 수 있어요.</p>
 <p class="mut" style="margin:0 0 6px"><b>유상증자 위험 높음</b>은 소형주에서 가장 흔한 주가 하락 원인인 유상증자(새 주식 발행) 쪽 근거가 여럿 겹친 종목에만 붙어요. 현금이 지금 쓰는 속도로 몇 개월치 남았는지와 보유 현금이 시총에 비해 얼마나 적은지, 선반 등록(S-3·F-3, 3년 안)이나 새 증자 등록(S-1·F-1, 6개월 안)이 있는지, 최근 6개월에 실제로 주식을 판 설명서(424B5)가 있는지와 최근 1년에 회사가 직접 주식을 판 횟수, 워런트가 많고 주가가 행사가보다 높은지, 최근 공시에 증자가 있는지를 함께 봐요. 주가 급등(오늘 +30% 이상 또는 최근 20거래일 +50% 이상)은 따로 "급등 중"으로 보여줘요. 관심 종목이 장중 +30% 넘게 오르는데 유상증자 위험 높음이면 알림을 보내요. 증자 예고가 아니라 공개 자료에 있는 근거를 모은 것이에요.</p>
@@ -4215,7 +4288,11 @@ function route(){
  scrollTo(0,0);
 }
 addEventListener('hashchange',route);
-$('pp').textContent=D.pro.price;
+$('pp').textContent=D.pro.price;$('pyr').textContent=D.pro.year?`1년 결제는 ${D.pro.year}`:'';
+const proNote=()=>{const on=opt.includes('p');$('pnot').setAttribute('aria-pressed',on);$('pnot').textContent=on?'Pro 출시 알림 신청됨 ✓':'Pro 나오면 알림 받기'};proNote();
+$('pnot').onclick=async()=>{try{window.goatcounter&&goatcounter.count&&goatcounter.count({path:'pro-interest',title:'Pro 관심',event:true})}catch(e){}
+ if(!opt.includes('p')){if(!await turnOn('pmsg'))return;opt=(opt+'p').split('').sort().join('');await save();$('pmsg').textContent='Pro가 나오면 알림으로 알려 드릴게요.'}
+ else{opt=opt.replace('p','');await save();$('pmsg').textContent='Pro 출시 알림을 껐어요.'}proNote()};
 $('pbtn').innerHTML=D.pro.url?`<a class="pb2" href="${esc(D.pro.url)}" target="_blank" rel="noopener">Pro 신청하기</a>`:'<span class="pb2" aria-disabled="true">준비 중이에요</span>';
 $('card').addEventListener('click',async e=>{const b=e.target.closest('[data-w]');if(!b)return;await toggleW(b.dataset.w,'cmsg');const f=BY[b.dataset.w];b.setAttribute('aria-pressed',watch.includes(f.k));b.textContent=watch.includes(f.k)?'★ 알림 받는 중':'☆ 관심 종목 알림'});
 $('alv').addEventListener('click',async e=>{const b=e.target.closest('button');if(!b)return;

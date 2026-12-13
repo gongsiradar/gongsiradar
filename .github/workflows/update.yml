@@ -37,6 +37,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 80
     env:
+      ADSENSE: ${{ vars.ADSENSE }}          # 애드센스 게시자 ID (ca-pub-...)
+      GOATCOUNTER: ${{ vars.GOATCOUNTER }}  # 방문자 세기 GoatCounter 코드
+      GSV: ${{ vars.GSV }}                  # 구글 서치 콘솔 확인 코드
+      NSV: ${{ vars.NSV }}                  # 네이버 서치어드바이저 확인 코드
+      PRO_URL: ${{ vars.PRO_URL }}          # Pro 결제 페이지 주소
       PUBLIC: ${{ vars.PUBLIC || 'yes' }}   # 검색 노출 켬 (저장소 변수 PUBLIC=no 로 끌 수 있어요)
       QUICK: ${{ ((github.event_name == 'schedule' && github.event.schedule != '17 6 * * 2-6') || github.event.inputs.chain == 'yes') && 'yes' || 'no' }}
     environment:
