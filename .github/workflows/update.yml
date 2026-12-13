@@ -40,6 +40,7 @@ jobs:
       ADSENSE: ${{ vars.ADSENSE }}          # 애드센스 게시자 ID (ca-pub-...)
       GOATCOUNTER: ${{ vars.GOATCOUNTER || 'stocksi' }}  # 방문자 세기 GoatCounter 코드
       GSV: ${{ vars.GSV }}                  # 구글 서치 콘솔 확인 코드
+      GSV_FILE: ${{ vars.GSV_FILE || 'google95c7cb9538ea05ba.html' }}  # 구글 서치 콘솔 확인 파일
       NSV: ${{ vars.NSV }}                  # 네이버 서치어드바이저 확인 코드
       PRO_URL: ${{ vars.PRO_URL }}          # Pro 결제 페이지 주소
       PUBLIC: ${{ vars.PUBLIC || 'yes' }}   # 검색 노출 켬 (저장소 변수 PUBLIC=no 로 끌 수 있어요)

@@ -37,7 +37,8 @@ PUBLIC = os.environ.get("PUBLIC", "no") == "yes"
 ADSENSE = os.environ.get("ADSENSE", "").strip()          # 애드센스 게시자 ID, 예: ca-pub-1234567890123456
 GOATCOUNTER = os.environ.get("GOATCOUNTER", "").strip()  # 방문자 세기(GoatCounter) 코드, 예: stocksi
 GSV = os.environ.get("GSV", "").strip()                  # 구글 서치 콘솔 확인 코드 (content="..." 안의 값)
-NSV = os.environ.get("NSV", "").strip()                  # 네이버 서치어드바이저 확인 코드
+NSV = os.environ.get("NSV", "").strip()
+GSV_FILE = os.environ.get("GSV_FILE", "").strip()        # 구글 서치 콘솔 HTML 파일 확인 (예: google95c7cb9538ea05ba.html)                  # 네이버 서치어드바이저 확인 코드
 
 
 def head_extra():
@@ -3016,6 +3017,9 @@ def write_site(data, out):
     with open(path, "w", encoding="utf-8") as f:
         f.write(TEMPLATE.replace("__ROBOTS__", head_extra())
                 .replace("__DATA__", js.replace("</", "<\\/")))
+    if re.fullmatch(r"google[0-9a-f]+\.html", GSV_FILE):  # 구글 서치 콘솔 소유 확인 파일
+        with open(os.path.join(folder, GSV_FILE), "w", encoding="utf-8") as fh:
+            fh.write(f"google-site-verification: {GSV_FILE}")
     try:
         if wr:
             weekly_pages(wr, folder, data)
