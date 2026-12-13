@@ -3571,9 +3571,9 @@ TEMPLATE = r"""<!doctype html>
 <meta property="og:title" content="스톡시 · 나스닥 소형주 공시를 한국어로"><meta property="og:description" content="공시 한국어 요약 · 유상증자 위험 · 공매도 몰림 · 급등 후 급락 이력">
 __ROBOTS__
 <link rel="manifest" href="manifest.json"><link rel="apple-touch-icon" href="icon-180.png">
-<meta name="theme-color" content="#111111"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="스톡시">
+<meta name="theme-color" content="#ffffff"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="스톡시">
 <meta name="description" content="스톡시: 시가총액 1억 달러 미만 나스닥 기업의 공시 요약, 호재·악재, 오늘 변동, 공매도, 워런트를 한국어로 정리해요.">
-<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@112,800&family=Noto+Sans+KR:wght@400;600;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
 <style>
 :root{color-scheme:light dark;--bg:light-dark(#fff,#0e0e0e);--ink:light-dark(#111,#f2f2f2);--mut:light-dark(#666,#9a9a9a);--line:light-dark(#e3e3e3,#2a2a2a);--red:light-dark(#e4002b,#ff4458);--pos:light-dark(#0a7a3d,#3ecf7a);--soft:light-dark(#f5f5f5,#181818);--sel:light-dark(#fff4f6,#1d0f12)}
 *{box-sizing:border-box;min-width:0}
@@ -3713,9 +3713,67 @@ nav.mn a[aria-current=page]{border-color:var(--red)}nav.mn a.pro-l{border:0;colo
 .wch.w1{background:var(--soft);color:var(--ink)}.wch.w2{color:var(--pos);border-color:var(--pos);font-weight:800}.wch.w3{background:var(--pos);border-color:var(--pos);color:#fff;font-weight:800}
 .tt{border-collapse:collapse;font-size:14px;margin-top:8px;width:auto}.tt td,.tt th{padding:4px 14px 4px 0;border-bottom:1px solid var(--line);cursor:default;font-variant-numeric:tabular-nums}
 footer{background:var(--ink);color:var(--bg)}footer p{margin:0 0 8px;font-size:14px;max-width:80ch}
+/* ───── 토스 느낌 테마: 회색 바탕 위 흰 카드, 둥근 모서리, Pretendard, 파란 포인트 ───── */
+:root{--bg:light-dark(#f2f4f6,#101012);--card:light-dark(#fff,#1c1c21);--ink:light-dark(#191f28,#f2f4f6);--mut:light-dark(#6b7684,#8b95a1);--line:light-dark(#e5e8eb,#2c2c34);--red:light-dark(#f04452,#ff5c69);--pos:light-dark(#00a661,#2ecc8a);--soft:light-dark(#f2f4f6,#26262d);--sel:light-dark(#fff0f1,#2a1a1d);--acc:light-dark(#3182f6,#4c93ff);--accs:light-dark(#e8f3ff,#1b2a40)}
+body,.chip,.flag,.pb2,.pb3,button,input,select{font-family:"Pretendard Variable",Pretendard,"Apple SD Gothic Neo","Noto Sans KR",system-ui,sans-serif}
+body{background:var(--bg);letter-spacing:-.01em}
+.num,h1,h2,.f,.logo{font-family:"Pretendard Variable",Pretendard,system-ui,sans-serif;font-stretch:normal;font-variant-numeric:tabular-nums}
+h1{font-weight:800;letter-spacing:-.03em}h2{letter-spacing:-.02em}
+header.band{background:color-mix(in srgb,var(--card) 92%,transparent);backdrop-filter:saturate(1.6) blur(12px);-webkit-backdrop-filter:saturate(1.6) blur(12px);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:40;padding-block:10px}
+.logo{font-weight:800;font-size:22px;letter-spacing:-.04em}.logo b{color:var(--acc)}
+nav.mn{gap:2px;align-items:center}nav.mn a,.more summary{border:0;border-radius:10px;color:var(--mut);font-weight:600;padding:8px 12px;font-size:15px}
+nav.mn a:hover,.more summary:hover{background:var(--soft);color:var(--ink)}
+nav.mn a[aria-current=page]{color:var(--ink);background:var(--soft);border:0}
+nav.mn a.pro-l,.sheet a.pro-l{background:var(--acc)!important;color:#fff!important;border-radius:10px}
+.more{position:relative}.more summary{list-style:none;cursor:pointer}.more summary::-webkit-details-marker{display:none}.more summary::after{content:" ▾";font-size:11px}
+.more[open] summary{background:var(--soft);color:var(--ink)}
+.more .mm{position:absolute;right:0;top:calc(100% + 8px);background:var(--card);border:1px solid var(--line);border-radius:16px;box-shadow:0 12px 32px rgba(0,0,0,.12);padding:8px;display:grid;min-width:180px;z-index:50}
+.more .mm a{padding:10px 12px;border-radius:10px;color:var(--ink)}.more .mm a.pro-l{margin-top:4px;text-align:center}
+.sec,.pc{background:var(--card);border:0!important;border-radius:20px;padding:20px 20px 16px}
+.sec h2{font-size:18px;font-weight:700}
+.figs{border-top:0;gap:10px}.fig{background:var(--card);border-radius:16px;padding:14px 14px 12px;border-bottom:0}
+.fig .num{color:var(--ink);font-weight:800}.fig[aria-pressed=true]{box-shadow:inset 0 0 0 2px var(--acc)}
+.chip{border-radius:12px;border:0;background:var(--soft);font-weight:600}.chip[aria-pressed=true]{background:var(--accs);color:var(--acc)}
+input,select{border-radius:12px!important}
+.pb2{border-radius:14px}.pb3{border-radius:14px;border-width:1px}
+.tg,.pb,.flag{border-radius:6px}
+.tg{background:color-mix(in srgb,var(--red) 12%,transparent);color:var(--red);border-color:transparent}
+.tg.b{background:color-mix(in srgb,var(--red) 8%,transparent);border-color:transparent}
+.pb.p1,.pb.p2{background:color-mix(in srgb,var(--red) 10%,transparent);border-color:transparent}.pb.p4,.pb.p5{background:color-mix(in srgb,var(--pos) 10%,transparent);border-color:transparent}
+.flag{border:0;background:var(--soft)}.flag.r{background:color-mix(in srgb,var(--red) 10%,transparent)}.flag.g{background:color-mix(in srgb,var(--pos) 10%,transparent)}
+.dzc{border:0;background:color-mix(in srgb,var(--red) 10%,transparent);border-radius:6px;padding:1px 6px}
+footer.band{background:var(--card);margin-top:40px}
+.card{background:var(--card);border-top:0;border-radius:20px;padding:20px;margin-top:16px}
+.card .chip{background:var(--soft)}
+.sbox input,.ctl input,#cq{border:0!important;background:var(--card)!important;box-shadow:inset 0 0 0 1px var(--line);border-radius:14px!important;font-family:inherit!important}
+.sbox input:focus,.ctl input:focus,#cq:focus{outline:0;box-shadow:inset 0 0 0 2px var(--acc)}
+.sbox button{background:var(--acc);color:#fff;border-radius:14px;font-family:inherit}
+.rec a{border:0;background:var(--card);border-radius:10px;font-family:inherit}
+.dzb{border-top:1px solid var(--line)}
+.det td{border-bottom:1px solid var(--line)}th{border-bottom:1px solid var(--line)}
+.pc{border:0!important;box-shadow:0 8px 30px rgba(0,0,0,.06)}.pp{font-family:inherit;font-stretch:normal}
+.pb2{background:var(--acc)}.pb3{border:0;background:var(--accs);color:var(--acc)}.pb3[aria-pressed=true]{background:var(--soft);color:var(--mut)}
+.feat{border-top:0;background:var(--card);border-radius:20px;padding:6px 18px}.feat li:last-child{border-bottom:0}.feat b.n{color:var(--acc);font-family:inherit}
+.tabbar,.sheet{display:none}
+@media(max-width:820px){
+ header.band nav.mn{display:none}
+ .tabbar{display:grid;grid-template-columns:repeat(5,1fr);position:fixed;left:0;right:0;bottom:0;z-index:60;background:color-mix(in srgb,var(--card) 94%,transparent);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border-top:1px solid var(--line);padding:6px 4px calc(6px + env(safe-area-inset-bottom,0px))}
+ .tabbar a,.tabbar button{display:flex;flex-direction:column;align-items:center;gap:2px;font:600 11px "Pretendard Variable",Pretendard,system-ui,sans-serif;color:var(--mut);text-decoration:none;background:none;border:0;padding:4px 0;cursor:pointer}
+ .tabbar svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+ .tabbar a[aria-current=page],.tabbar button[aria-expanded=true]{color:var(--ink)}
+ body{padding-bottom:calc(72px + env(safe-area-inset-bottom,0px))}
+ .sheet{display:block;position:fixed;inset:0;z-index:55;background:rgba(0,0,0,.35)}.sheet[hidden]{display:none}
+ .sh-in{position:absolute;left:0;right:0;bottom:0;background:var(--card);border-radius:22px 22px 0 0;padding:18px 16px calc(84px + env(safe-area-inset-bottom,0px));display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+ .sh-t{grid-column:1/-1;font-size:17px;margin:0 4px 6px}
+ .sh-in a{background:var(--soft);border-radius:14px;padding:14px;color:var(--ink);text-decoration:none;font-weight:600}
+ .sec,.pc{border-radius:18px;padding:16px}
+}
 </style></head><body>
 <header class="band"><div class="wrap hd2"><a class="logo" href="#home" style="color:inherit;text-decoration:none">스톡<b>시</b></a>
-<nav class="mn" id="nav"><a href="#home">홈</a><a href="#search">종목 검색</a><a href="#list">전체 종목</a><a href="#news">공시 요약</a><a href="#acc">매집 신호</a><a href="#cal">일정</a><a href="#score">성적표</a><a href="#my">내 종목</a><a href="#cmp">비교</a><a href="#alert">알림</a><a class="pro-l" href="#pro">Pro</a></nav></div></header>
+<nav class="mn" id="nav"><a href="#home">홈</a><a href="#search">검색</a><a href="#news">공시</a><a href="#acc">매집 신호</a><a href="#my">내 종목</a><a href="#alert">알림</a>
+<details class="more" id="more"><summary>더보기</summary><div class="mm"><a href="#list">전체 종목</a><a href="#cal">일정</a><a href="#score">신호 성적표</a><a href="#cmp">종목 비교</a><a href="#terms">용어 사전</a><a class="pro-l" href="#pro">스톡시 Pro</a></div></details></nav></div></header>
+<nav class="tabbar" aria-label="아래 메뉴"><a href="#home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6h-6v6H5a1 1 0 0 1-1-1z"/></svg>홈</a><a href="#search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>검색</a><a href="#news"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 9h8M8 13h8M8 17h5"/></svg>공시</a><a href="#my"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/></svg>내 종목</a><button type="button" id="tmore" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="18" cy="12" r="1.6"/></svg>더보기</button></nav>
+<div class="sheet" id="sheet" hidden><div class="sh-in"><b class="sh-t">전체 메뉴</b><a href="#acc">매집 신호</a><a href="#alert">알림 설정</a><a href="#list">전체 종목</a><a href="#cal">일정</a><a href="#score">신호 성적표</a><a href="#cmp">종목 비교</a><a href="#terms">용어 사전</a><a class="pro-l" href="#pro">스톡시 Pro</a></div></div>
 <main class="band"><div class="wrap">
 <section data-v="home" hidden>
  <div class="hero">
@@ -3837,6 +3895,11 @@ footer{background:var(--ink);color:var(--bg)}footer p{margin:0 0 8px;font-size:1
 <p>출처: 미국 증권거래위원회(SEC) EDGAR, FINRA(공매도 잔고·일별 공매도 거래량), Nasdaq(상장 목록·시가총액·주가). 데이터는 지연되거나 누락·오류가 있을 수 있으니 원문을 확인하세요.</p></div></footer>
 <script>
 try{if(localStorage.getItem('seen'))document.documentElement.classList.add('back');localStorage.setItem('seen','1')}catch(e){}
+(()=>{const t=document.getElementById('tmore'),sh=document.getElementById('sheet');if(!t||!sh)return;
+ t.onclick=()=>{const o=sh.hidden;sh.hidden=!o;t.setAttribute('aria-expanded',o)};
+ sh.onclick=e=>{if(e.target===sh||e.target.tagName==='A'){sh.hidden=true;t.setAttribute('aria-expanded','false')}};
+ const m=document.getElementById('more');document.addEventListener('click',e=>{if(m&&m.open&&!m.contains(e.target))m.open=false});
+ m&&m.addEventListener('click',e=>{if(e.target.tagName==='A')m.open=false})})();
 {
 const D=__DATA__,T=D.th;
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -4295,7 +4358,8 @@ function route(){
  const h=location.hash.replace('#','')||'home';let v=h.startsWith('s-')?'search':h;
  if(!['home','search','list','news','acc','cal','score','my','cmp','terms','alert','pro'].includes(v))v='home';
  document.querySelectorAll('[data-v]').forEach(s=>s.hidden=s.dataset.v!==v);
- document.querySelectorAll('#nav a').forEach(a=>a.getAttribute('href')==='#'+v?a.setAttribute('aria-current','page'):a.removeAttribute('aria-current'));
+ document.querySelectorAll('#nav a,.tabbar a').forEach(a=>a.getAttribute('href')==='#'+v?a.setAttribute('aria-current','page'):a.removeAttribute('aria-current'));
+ try{$('more').open=false;$('sheet').hidden=true;$('tmore').setAttribute('aria-expanded','false')}catch(e){}
  const cur=document.querySelector('#nav a[aria-current=page]');if(cur&&$('nav').scrollWidth>$('nav').clientWidth){try{cur.scrollIntoView({block:'nearest',inline:'center'})}catch(e){}}
  if(h.startsWith('s-')){const f=BY[h.slice(2).toUpperCase()];$('sq').value=f?f.k:'';card(f,h.slice(2));if(f)seen(f.k)}else if(v==='search')recUI();else if(v==='search'&&!$('card').innerHTML)card(null,'');
  scrollTo(0,0);
