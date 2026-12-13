@@ -38,7 +38,7 @@ jobs:
     timeout-minutes: 80
     env:
       ADSENSE: ${{ vars.ADSENSE }}          # 애드센스 게시자 ID (ca-pub-...)
-      GOATCOUNTER: ${{ vars.GOATCOUNTER }}  # 방문자 세기 GoatCounter 코드
+      GOATCOUNTER: ${{ vars.GOATCOUNTER || 'stocksi' }}  # 방문자 세기 GoatCounter 코드
       GSV: ${{ vars.GSV }}                  # 구글 서치 콘솔 확인 코드
       NSV: ${{ vars.NSV }}                  # 네이버 서치어드바이저 확인 코드
       PRO_URL: ${{ vars.PRO_URL }}          # Pro 결제 페이지 주소
