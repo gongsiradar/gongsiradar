@@ -1,0 +1,70 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>평균 내신 등급 계산기 · 학점(단위수) 반영 | 등급콕</title><meta name="description" content="과목별 학점과 등급을 넣으면 학점 가중 평균 내신 등급과 국영수·국영수사과 평균을 계산해요. 입력은 이 기기에만 저장돼요."><link rel="canonical" href="https://gongsiradar.github.io/gongsiradar/naesin/average.html">
+<meta property="og:title" content="평균 내신 등급 계산기 · 학점(단위수) 반영 | 등급콕"><meta property="og:description" content="과목별 학점과 등급을 넣으면 학점 가중 평균 내신 등급과 국영수·국영수사과 평균을 계산해요. 입력은 이 기기에만 저장돼요."><meta property="og:type" content="website">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23ffe14d'/%3E%3Ctext x='16' y='23' font-size='20' text-anchor='middle' font-family='sans-serif' font-weight='900'%3E1%3C/text%3E%3C/svg%3E">
+<script data-goatcounter="https://stocksi.goatcounter.com/count" async src="https://gc.zgo.at/count.js"></script>
+<style>
+/* VOICE everyday · IDEA 성적표·석차 카드 · PICTURE 등급 막대(수강자 전체를 칸으로) · COLOUR 종이 흰색, 먹색, 남색+형광 노랑 강조 · TYPE Pretendard/system · LAYOUT 제목 아래 계산기 카드, 옆에 결과 */
+:root{--bg:#fbfaf6;--ink:#16181d;--mut:#5d6270;--line:#e3e0d6;--acc:#1f3fbf;--hi:#ffe14d;--card:#fff;--g1:#1f3fbf;--g2:#4a68d9;--g3:#8aa0e8;--g4:#c4cff4;--g5:#e6eaf8}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#121317;--ink:#eceef3;--mut:#a3a8b5;--line:#2a2d35;--acc:#8ea6ff;--hi:#e8c92a;--card:#1a1c22;--g1:#8ea6ff;--g2:#6c86e6;--g3:#4b62b8;--g4:#33437f;--g5:#262f55}}
+:root[data-theme=dark]{--bg:#121317;--ink:#eceef3;--mut:#a3a8b5;--line:#2a2d35;--acc:#8ea6ff;--hi:#e8c92a;--card:#1a1c22;--g1:#8ea6ff;--g2:#6c86e6;--g3:#4b62b8;--g4:#33437f;--g5:#262f55}
+*{box-sizing:border-box}html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Pretendard,"Apple SD Gothic Neo","Noto Sans KR","Malgun Gothic",system-ui,sans-serif}
+.w{max-width:1080px;margin:0 auto;padding:0 max(5vw,16px)}
+header{border-bottom:2px solid var(--ink)}header .w{display:flex;align-items:center;gap:18px;flex-wrap:wrap;padding-block:14px}
+.logo{font-weight:900;font-size:21px;color:var(--ink);text-decoration:none;letter-spacing:-.03em}.logo b{background:var(--hi);color:#16181d;padding:0 3px}
+nav{display:flex;gap:4px;flex-wrap:wrap}nav a{color:var(--ink);text-decoration:none;padding:6px 10px;font-size:15px;border-radius:6px}nav a[aria-current]{background:var(--ink);color:var(--bg)}
+h1{font-size:clamp(28px,4.5vw,42px);line-height:1.12;letter-spacing:-.025em;margin:26px 0 6px}.lead{color:var(--mut);margin:0 0 20px;max-width:62ch}
+.grid{display:grid;grid-template-columns:minmax(0,1fr);gap:18px}@media(min-width:860px){.grid{grid-template-columns:minmax(0,5fr) minmax(0,6fr)}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px}
+label{display:block;font-size:14px;color:var(--mut);margin:10px 0 4px}
+input,select{width:100%;font:inherit;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
+.row2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.row3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}.seg button{flex:1;font:inherit;padding:9px;border:0;background:none;color:var(--ink);cursor:pointer}.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg);font-weight:700}
+.big{font-size:56px;font-weight:900;line-height:1;letter-spacing:-.03em}.big small{font-size:22px;font-weight:700;margin-left:4px}
+.res{display:flex;align-items:flex-end;gap:16px;flex-wrap:wrap}.res .k{color:var(--mut);font-size:14px}
+.bar{display:flex;height:46px;border-radius:8px;overflow:hidden;margin:16px 0 6px;position:relative}.bar div{display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;color:#fff;min-width:0;overflow:hidden;white-space:nowrap}
+.bar .g4,.bar .g5{color:var(--ink)}.pin{position:absolute;top:-8px;bottom:-8px;width:3px;background:var(--hi);box-shadow:0 0 0 1px #16181d}
+table{border-collapse:collapse;width:100%}td,th{padding:7px 6px;border-top:1px solid var(--line);text-align:left;font-size:15px}th{font-size:13px;color:var(--mut);font-weight:600}
+tr.me td{background:color-mix(in srgb,var(--hi) 45%,transparent)}
+.tw{overflow-x:auto}.btn{font:inherit;font-weight:700;padding:10px 14px;border-radius:8px;border:1px solid var(--ink);background:var(--ink);color:var(--bg);cursor:pointer}.btn.ghost{background:none;color:var(--ink)}
+.subj{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr) minmax(0,2fr) 40px;gap:6px;align-items:center;margin-bottom:6px}.subj button{border:0;background:none;color:var(--mut);font-size:20px;cursor:pointer}
+.note{font-size:14px;color:var(--mut)}h2{font-size:22px;margin:34px 0 8px;letter-spacing:-.02em}
+.faq h3{font-size:17px;margin:18px 0 4px}.faq p{margin:0;color:var(--ink)}
+footer{margin-top:50px;border-top:1px solid var(--line);padding-block:20px;color:var(--mut);font-size:14px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin:18px 0}.tiles a{display:block;padding:18px;border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--ink);text-decoration:none}.tiles a b{display:block;font-size:19px;margin-bottom:4px}.tiles a span{color:var(--mut);font-size:14px}
+</style></head><body>
+<header><div class="w"><a class="logo" href="./">등급<b>콕</b></a><nav><a href="./">홈</a><a href="rank.html">석차→등급</a><a href="average.html" aria-current=page>평균 등급</a><a href="score.html">점수 환산</a></nav></div></header>
+<main class="w">
+<h1>평균 내신 등급 계산</h1><p class="lead">과목·교과·학점을 고치고, 오른쪽에서 아래 결과 칸에서 등급을 고르면 학점 가중 평균이 바로 나와요. 입력은 이 기기에만 저장돼요.</p>
+<div class="grid"><div class="card"><div class="subj note"><span>과목</span><span>교과</span><span>학점</span><span></span></div><div id="rows"></div>
+ <p><button class="btn ghost" id="add" type="button">+ 과목 추가</button> <button class="btn ghost" id="reset" type="button">예시로 되돌리기</button></p></div>
+<div class="card" aria-live="polite"><div class="res"><div class="big" id="g">–</div><div><div class="k">국영수</div><b id="a2">–</b></div><div><div class="k">국영수사과</div><b id="a3">–</b></div></div>
+ <p class="note" id="how"></p><div id="grades" class="row2" style="grid-template-columns:repeat(2,minmax(0,1fr))"></div></div></div>
+<section class="faq"><h2>자주 묻는 질문</h2><h3>평균 등급은 왜 학점을 곱해요?</h3><p>대학과 학교는 보통 (등급 × 학점)의 합을 학점 합으로 나눈 '학점 가중 평균'을 써요. 학점이 큰 과목의 등급이 더 크게 반영돼요.</p><h3>성취도만 있고 석차등급이 없는 과목은요?</h3><p>그 과목은 평균에서 빼요. 칸을 비워 두면 계산에서 자동으로 빠져요.</p></section><script type="application/ld+json">{"@context": "https://schema.org", "@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "평균 등급은 왜 학점을 곱해요?", "acceptedAnswer": {"@type": "Answer", "text": "대학과 학교는 보통 (등급 × 학점)의 합을 학점 합으로 나눈 '학점 가중 평균'을 써요. 학점이 큰 과목의 등급이 더 크게 반영돼요."}}, {"@type": "Question", "name": "성취도만 있고 석차등급이 없는 과목은요?", "acceptedAnswer": {"@type": "Answer", "text": "그 과목은 평균에서 빼요. 칸을 비워 두면 계산에서 자동으로 빠져요."}}]}</script></main>
+<footer><div class="w">등급콕은 학생이 만든 무료 계산기예요. 계산 결과는 참고용이고, 실제 성적은 학교 성적표가 기준이에요. 입력한 성적은 서버로 보내지 않고 이 기기에만 저장돼요.</div></footer>
+<script>
+const $=s=>document.querySelector(s);const ls=(k,v)=>{try{if(v===undefined)return localStorage.getItem(k);localStorage.setItem(k,v)}catch(e){return null}};
+const rnd=x=>Math.floor(x+0.5+1e-9);
+const CUM={5:[10,34,66,90,100],9:[4,11,23,40,60,77,89,96,100]};
+function cuts(n,sys){return CUM[sys].map(p=>Math.min(n,rnd(n*p/100)))}
+// 동점자가 없으면 '수강자 × 누적 비율 반올림' 인원으로, 동점자가 있으면 중간석차백분율로 정해요(시행지침 예시와 같게)
+function gradeOf(mid,n,sys,t){if(t>1){const p=mid/n*100;const C=CUM[sys];for(let i=0;i<C.length;i++)if(p<=C[i]+1e-9)return i+1;return C.length}
+ const c=cuts(n,sys);for(let i=0;i<c.length;i++)if(mid<=c[i]+1e-9)return i+1;return c.length}
+
+const DEF=[['공통국어1','국어',4,2],['공통수학1','수학',4,3],['공통영어1','영어',4,2],['통합사회1','사회',4,2],['통합과학1','과학',4,3],['한국사1','사회',3,1]];
+const KIND=['국어','수학','영어','사회','과학','기타'];
+let rows;try{rows=JSON.parse(ls('dk_avg')||'null')}catch(e){}if(!Array.isArray(rows))rows=DEF.map(x=>x.slice());
+function draw(){$('#rows').innerHTML=rows.map((r,i)=>`<div class="subj"><input aria-label="과목" value="${String(r[0]).replace(/[&<>"]/g,'')}" data-i="${i}" data-f="0"><select aria-label="교과" data-i="${i}" data-f="1">${KIND.map(k=>`<option${k===r[1]?' selected':''}>${k}</option>`).join('')}</select><input aria-label="학점" type="number" min="0" max="10" value="${r[2]}" data-i="${i}" data-f="2"><button aria-label="삭제" data-del="${i}">×</button></div>`).join('');
+ document.querySelectorAll('#rows [data-f]').forEach(e=>e.oninput=()=>{rows[+e.dataset.i][+e.dataset.f]=e.dataset.f==='0'||e.dataset.f==='1'?e.value:+e.value;calc()});
+ document.querySelectorAll('#rows [data-del]').forEach(e=>e.onclick=()=>{rows.splice(+e.dataset.del,1);draw();calc()});
+ $('#grades').innerHTML=rows.map((r,i)=>`<label>${String(r[0]).replace(/[&<>"]/g,'')||'과목'} 등급</label><select data-g="${i}"><option value="">석차등급 없음</option>${[1,2,3,4,5,6,7,8,9].map(g=>`<option${g===r[3]?' selected':''}>${g}</option>`).join('')}</select>`).join('');
+ document.querySelectorAll('[data-g]').forEach(e=>e.onchange=()=>{rows[+e.dataset.g][3]=e.value?+e.value:null;calc()})}
+function avg(f){let s=0,w=0;rows.forEach(r=>{if(r[3]&&r[2]>0&&f(r)){s+=r[3]*r[2];w+=r[2]}});return w?s/w:null}
+function calc(){const a=avg(()=>true),b=avg(r=>['국어','수학','영어'].includes(r[1])),c=avg(r=>r[1]!=='기타');
+ $('#g').innerHTML=a?a.toFixed(2)+'<small>등급</small>':'–';$('#a2').textContent=b?b.toFixed(2):'–';$('#a3').textContent=c?c.toFixed(2):'–';
+ let s=0,w=0;rows.forEach(r=>{if(r[3]&&r[2]>0){s+=r[3]*r[2];w+=r[2]}});$('#how').textContent=w?`(${rows.filter(r=>r[3]&&r[2]>0).map(r=>r[3]+'×'+r[2]).join(' + ')}) ÷ ${w} = ${(s/w).toFixed(2)}`:'등급을 넣으면 계산 과정이 나와요.';
+ ls('dk_avg',JSON.stringify(rows))}
+$('#add').onclick=()=>{rows.push(['','기타',2,null]);draw();calc()};$('#reset').onclick=()=>{rows=DEF.map(x=>x.slice());draw();calc()};
+draw();calc();
+</script></body></html>

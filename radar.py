@@ -3017,6 +3017,13 @@ def write_site(data, out):
     with open(path, "w", encoding="utf-8") as f:
         f.write(TEMPLATE.replace("__ROBOTS__", head_extra())
                 .replace("__DATA__", js.replace("</", "<\\/")))
+    extra = os.path.join(os.path.dirname(os.path.abspath(__file__)), "extra")  # 함께 올리는 다른 정적 사이트 (예: 내신 계산기 naesin/)
+    if os.path.isdir(extra):
+        import shutil
+        for name in os.listdir(extra):
+            src = os.path.join(extra, name)
+            if os.path.isdir(src):
+                shutil.copytree(src, os.path.join(folder, name), dirs_exist_ok=True)
     if re.fullmatch(r"google[0-9a-f]+\.html", GSV_FILE):  # 구글 서치 콘솔 소유 확인 파일
         with open(os.path.join(folder, GSV_FILE), "w", encoding="utf-8") as fh:
             fh.write(f"google-site-verification: {GSV_FILE}")
@@ -3239,6 +3246,8 @@ def seo_pages(data, folder):
     if base.startswith("http"):
         day = upd[:10].replace(".", "-")
         urls = [base, base + "s/"] + [f"{base}s/{f['k']}.html" for f in firms]
+        urls += [f"{base}naesin/{x}".replace("index.html", "") for x in ("index.html", "rank.html", "average.html", "score.html")] \
+            if os.path.isdir(os.path.join(folder, "naesin")) else []
         urls += [f"{base}r/{x}" for x in sorted(os.listdir(os.path.join(folder, "r")))] if os.path.isdir(os.path.join(folder, "r")) else []
         with open(os.path.join(folder, "sitemap.xml"), "w", encoding="utf-8") as fh:
             fh.write('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'

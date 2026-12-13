@@ -1,0 +1,68 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>지필·수행평가 환산 점수 계산기 · 성취도 A~E | 등급콕</title><meta name="description" content="중간·기말·수행평가 점수와 반영 비율을 넣으면 환산 총점과 성취도(A~E), 목표 점수까지 남은 점수를 계산해요."><link rel="canonical" href="https://gongsiradar.github.io/gongsiradar/naesin/score.html">
+<meta property="og:title" content="지필·수행평가 환산 점수 계산기 · 성취도 A~E | 등급콕"><meta property="og:description" content="중간·기말·수행평가 점수와 반영 비율을 넣으면 환산 총점과 성취도(A~E), 목표 점수까지 남은 점수를 계산해요."><meta property="og:type" content="website">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23ffe14d'/%3E%3Ctext x='16' y='23' font-size='20' text-anchor='middle' font-family='sans-serif' font-weight='900'%3E1%3C/text%3E%3C/svg%3E">
+<script data-goatcounter="https://stocksi.goatcounter.com/count" async src="https://gc.zgo.at/count.js"></script>
+<style>
+/* VOICE everyday · IDEA 성적표·석차 카드 · PICTURE 등급 막대(수강자 전체를 칸으로) · COLOUR 종이 흰색, 먹색, 남색+형광 노랑 강조 · TYPE Pretendard/system · LAYOUT 제목 아래 계산기 카드, 옆에 결과 */
+:root{--bg:#fbfaf6;--ink:#16181d;--mut:#5d6270;--line:#e3e0d6;--acc:#1f3fbf;--hi:#ffe14d;--card:#fff;--g1:#1f3fbf;--g2:#4a68d9;--g3:#8aa0e8;--g4:#c4cff4;--g5:#e6eaf8}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#121317;--ink:#eceef3;--mut:#a3a8b5;--line:#2a2d35;--acc:#8ea6ff;--hi:#e8c92a;--card:#1a1c22;--g1:#8ea6ff;--g2:#6c86e6;--g3:#4b62b8;--g4:#33437f;--g5:#262f55}}
+:root[data-theme=dark]{--bg:#121317;--ink:#eceef3;--mut:#a3a8b5;--line:#2a2d35;--acc:#8ea6ff;--hi:#e8c92a;--card:#1a1c22;--g1:#8ea6ff;--g2:#6c86e6;--g3:#4b62b8;--g4:#33437f;--g5:#262f55}
+*{box-sizing:border-box}html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Pretendard,"Apple SD Gothic Neo","Noto Sans KR","Malgun Gothic",system-ui,sans-serif}
+.w{max-width:1080px;margin:0 auto;padding:0 max(5vw,16px)}
+header{border-bottom:2px solid var(--ink)}header .w{display:flex;align-items:center;gap:18px;flex-wrap:wrap;padding-block:14px}
+.logo{font-weight:900;font-size:21px;color:var(--ink);text-decoration:none;letter-spacing:-.03em}.logo b{background:var(--hi);color:#16181d;padding:0 3px}
+nav{display:flex;gap:4px;flex-wrap:wrap}nav a{color:var(--ink);text-decoration:none;padding:6px 10px;font-size:15px;border-radius:6px}nav a[aria-current]{background:var(--ink);color:var(--bg)}
+h1{font-size:clamp(28px,4.5vw,42px);line-height:1.12;letter-spacing:-.025em;margin:26px 0 6px}.lead{color:var(--mut);margin:0 0 20px;max-width:62ch}
+.grid{display:grid;grid-template-columns:minmax(0,1fr);gap:18px}@media(min-width:860px){.grid{grid-template-columns:minmax(0,5fr) minmax(0,6fr)}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px}
+label{display:block;font-size:14px;color:var(--mut);margin:10px 0 4px}
+input,select{width:100%;font:inherit;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
+.row2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.row3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}.seg button{flex:1;font:inherit;padding:9px;border:0;background:none;color:var(--ink);cursor:pointer}.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg);font-weight:700}
+.big{font-size:56px;font-weight:900;line-height:1;letter-spacing:-.03em}.big small{font-size:22px;font-weight:700;margin-left:4px}
+.res{display:flex;align-items:flex-end;gap:16px;flex-wrap:wrap}.res .k{color:var(--mut);font-size:14px}
+.bar{display:flex;height:46px;border-radius:8px;overflow:hidden;margin:16px 0 6px;position:relative}.bar div{display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;color:#fff;min-width:0;overflow:hidden;white-space:nowrap}
+.bar .g4,.bar .g5{color:var(--ink)}.pin{position:absolute;top:-8px;bottom:-8px;width:3px;background:var(--hi);box-shadow:0 0 0 1px #16181d}
+table{border-collapse:collapse;width:100%}td,th{padding:7px 6px;border-top:1px solid var(--line);text-align:left;font-size:15px}th{font-size:13px;color:var(--mut);font-weight:600}
+tr.me td{background:color-mix(in srgb,var(--hi) 45%,transparent)}
+.tw{overflow-x:auto}.btn{font:inherit;font-weight:700;padding:10px 14px;border-radius:8px;border:1px solid var(--ink);background:var(--ink);color:var(--bg);cursor:pointer}.btn.ghost{background:none;color:var(--ink)}
+.subj{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr) minmax(0,2fr) 40px;gap:6px;align-items:center;margin-bottom:6px}.subj button{border:0;background:none;color:var(--mut);font-size:20px;cursor:pointer}
+.note{font-size:14px;color:var(--mut)}h2{font-size:22px;margin:34px 0 8px;letter-spacing:-.02em}
+.faq h3{font-size:17px;margin:18px 0 4px}.faq p{margin:0;color:var(--ink)}
+footer{margin-top:50px;border-top:1px solid var(--line);padding-block:20px;color:var(--mut);font-size:14px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin:18px 0}.tiles a{display:block;padding:18px;border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--ink);text-decoration:none}.tiles a b{display:block;font-size:19px;margin-bottom:4px}.tiles a span{color:var(--mut);font-size:14px}
+</style></head><body>
+<header><div class="w"><a class="logo" href="./">등급<b>콕</b></a><nav><a href="./">홈</a><a href="rank.html">석차→등급</a><a href="average.html">평균 등급</a><a href="score.html" aria-current=page>점수 환산</a></nav></div></header>
+<main class="w">
+<h1>지필·수행 환산 점수 계산</h1><p class="lead">평가마다 만점, 받은 점수, 반영 비율을 넣어요. 아직 안 본 시험은 받은 점수를 비워 두면 목표까지 몇 점이 필요한지 알려 줘요.</p>
+<div class="grid"><div class="card"><div id="rows"></div><p><button class="btn ghost" id="add" type="button">+ 평가 추가</button></p>
+ <label for="tgt">목표 환산 점수</label><input id="tgt" type="number" min="0" max="100" value="90"></div>
+<div class="card" aria-live="polite"><div class="res"><div class="big" id="g">–</div><div><div class="k">성취도</div><b id="lv">–</b></div><div><div class="k">반영 비율 합</div><b id="rt">–</b></div></div>
+ <p id="need" style="font-size:18px;font-weight:700;margin:14px 0 0"></p><p class="note">성취도는 90·80·70·60점 기준이에요. 학교마다 다를 수 있어요.</p></div></div>
+<section class="faq"><h2>자주 묻는 질문</h2><h3>성취도 A~E 기준은요?</h3><p>보통 환산 점수 90점 이상 A, 80점 이상 B, 70점 이상 C, 60점 이상 D, 60점 미만 E예요. 학교·과목에 따라 다를 수 있어요.</p><h3>환산 점수는 어떻게 계산해요?</h3><p>각 평가의 (받은 점수 ÷ 만점) × 반영 비율을 모두 더해요. 예: 중간 80/100 × 30% + 기말 90/100 × 40% + 수행 27/30 × 30% = 24 + 36 + 27 = 87점.</p></section><script type="application/ld+json">{"@context": "https://schema.org", "@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "성취도 A~E 기준은요?", "acceptedAnswer": {"@type": "Answer", "text": "보통 환산 점수 90점 이상 A, 80점 이상 B, 70점 이상 C, 60점 이상 D, 60점 미만 E예요. 학교·과목에 따라 다를 수 있어요."}}, {"@type": "Question", "name": "환산 점수는 어떻게 계산해요?", "acceptedAnswer": {"@type": "Answer", "text": "각 평가의 (받은 점수 ÷ 만점) × 반영 비율을 모두 더해요. 예: 중간 80/100 × 30% + 기말 90/100 × 40% + 수행 27/30 × 30% = 24 + 36 + 27 = 87점."}}]}</script></main>
+<footer><div class="w">등급콕은 학생이 만든 무료 계산기예요. 계산 결과는 참고용이고, 실제 성적은 학교 성적표가 기준이에요. 입력한 성적은 서버로 보내지 않고 이 기기에만 저장돼요.</div></footer>
+<script>
+const $=s=>document.querySelector(s);const ls=(k,v)=>{try{if(v===undefined)return localStorage.getItem(k);localStorage.setItem(k,v)}catch(e){return null}};
+const rnd=x=>Math.floor(x+0.5+1e-9);
+const CUM={5:[10,34,66,90,100],9:[4,11,23,40,60,77,89,96,100]};
+function cuts(n,sys){return CUM[sys].map(p=>Math.min(n,rnd(n*p/100)))}
+// 동점자가 없으면 '수강자 × 누적 비율 반올림' 인원으로, 동점자가 있으면 중간석차백분율로 정해요(시행지침 예시와 같게)
+function gradeOf(mid,n,sys,t){if(t>1){const p=mid/n*100;const C=CUM[sys];for(let i=0;i<C.length;i++)if(p<=C[i]+1e-9)return i+1;return C.length}
+ const c=cuts(n,sys);for(let i=0;i<c.length;i++)if(mid<=c[i]+1e-9)return i+1;return c.length}
+
+const D0=[['중간고사',100,80,30],['기말고사',100,90,40],['수행평가',30,27,30]];
+let ev;try{ev=JSON.parse(ls('dk_score')||'null')}catch(e){}if(!Array.isArray(ev))ev=D0.map(x=>x.slice());
+function draw(){$('#rows').innerHTML='<div class="subj note" style="margin-bottom:2px"><span>평가</span><span>만점 / 받은 점수</span><span>반영 비율(%)</span><span></span></div>'+ev.map((r,i)=>`<div class="subj"><input aria-label="평가 이름" value="${String(r[0]).replace(/[&<>"]/g,'')}" data-i="${i}" data-f="0"><div class="row2"><input aria-label="만점" type="number" min="1" value="${r[1]}" data-i="${i}" data-f="1"><input aria-label="받은 점수" type="number" min="0" value="${r[2]??''}" placeholder="?" data-i="${i}" data-f="2"></div><input aria-label="반영 비율" type="number" min="0" max="100" value="${r[3]}" data-i="${i}" data-f="3"><button aria-label="삭제" data-del="${i}">×</button></div>`).join('');
+ document.querySelectorAll('#rows [data-f]').forEach(e=>e.oninput=()=>{const f=+e.dataset.f;ev[+e.dataset.i][f]=f===0?e.value:(e.value===''?null:+e.value);calc()});
+ document.querySelectorAll('#rows [data-del]').forEach(e=>e.onclick=()=>{ev.splice(+e.dataset.del,1);draw();calc()})}
+const LV=[[90,'A'],[80,'B'],[70,'C'],[60,'D'],[0,'E']];
+function calc(){let got=0,ratio=0,left=0;ev.forEach(r=>{if(r[1]>0&&r[3]>0){ratio+=r[3];if(r[2]!=null&&r[2]!==''){got+=Math.min(r[2],r[1])/r[1]*r[3]}else left+=r[3]}});
+ const tgt=+$('#tgt').value||90;const lv=(LV.find(x=>got>=x[0])||LV[4])[1];
+ $('#g').innerHTML=got.toFixed(1)+'<small>점</small>';$('#lv').textContent=left?'(남은 평가 전)':lv;
+ $('#rt').textContent=ratio+'%'+(ratio!==100?' · 비율 합이 100%가 아니에요':'');
+ const need=tgt-got;$('#need').textContent=left?(need<=0?'이미 목표를 넘었어요.':need>left?`남은 평가(${left}%)를 다 맞아도 ${tgt}점은 어려워요.`:`남은 평가 ${left}% 중에서 ${need.toFixed(1)}점(=${(need/left*100).toFixed(0)}% 득점)이 필요해요.`):(got>=tgt?`목표 ${tgt}점을 넘었어요.`:`목표까지 ${need.toFixed(1)}점 모자라요.`);
+ ls('dk_score',JSON.stringify(ev))}
+$('#add').onclick=()=>{ev.push(['평가',100,null,10]);draw();calc()};$('#tgt').oninput=calc;draw();calc();
+</script></body></html>
