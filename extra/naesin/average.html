@@ -1,6 +1,6 @@
 <!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>평균 내신 등급 계산기 · 학점(단위수) 반영 | 등급콕</title><meta name="description" content="과목별 학점과 등급을 넣으면 학점 가중 평균 내신 등급과 국영수·국영수사과 평균을 계산해요. 입력은 이 기기에만 저장돼요."><link rel="canonical" href="https://gongsiradar.github.io/gongsiradar/naesin/average.html">
-<meta property="og:title" content="평균 내신 등급 계산기 · 학점(단위수) 반영 | 등급콕"><meta property="og:description" content="과목별 학점과 등급을 넣으면 학점 가중 평균 내신 등급과 국영수·국영수사과 평균을 계산해요. 입력은 이 기기에만 저장돼요."><meta property="og:type" content="website">
+<meta property="og:title" content="평균 내신 등급 계산기 · 학점(단위수) 반영 | 등급콕"><meta property="og:description" content="과목별 학점과 등급을 넣으면 학점 가중 평균 내신 등급과 국영수·국영수사과 평균을 계산해요. 입력은 이 기기에만 저장돼요."><meta property="og:type" content="website"><meta property="og:image" content="https://gongsiradar.github.io/gongsiradar/naesin/og.png"><meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23ffe14d'/%3E%3Ctext x='16' y='23' font-size='20' text-anchor='middle' font-family='sans-serif' font-weight='900'%3E1%3C/text%3E%3C/svg%3E">
 <script data-goatcounter="https://stocksi.goatcounter.com/count" async src="https://gc.zgo.at/count.js"></script>
 <style>
@@ -42,7 +42,7 @@ footer{margin-top:50px;border-top:1px solid var(--line);padding-block:20px;color
 <div class="card" aria-live="polite"><div class="res"><div class="big" id="g">–</div><div><div class="k">국영수</div><b id="a2">–</b></div><div><div class="k">국영수사과</div><b id="a3">–</b></div></div>
  <p class="note" id="how"></p><div id="grades" class="row2" style="grid-template-columns:repeat(2,minmax(0,1fr))"></div></div></div>
 <section class="faq"><h2>자주 묻는 질문</h2><h3>평균 등급은 왜 학점을 곱해요?</h3><p>대학과 학교는 보통 (등급 × 학점)의 합을 학점 합으로 나눈 '학점 가중 평균'을 써요. 학점이 큰 과목의 등급이 더 크게 반영돼요.</p><h3>성취도만 있고 석차등급이 없는 과목은요?</h3><p>그 과목은 평균에서 빼요. 칸을 비워 두면 계산에서 자동으로 빠져요.</p></section><script type="application/ld+json">{"@context": "https://schema.org", "@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "평균 등급은 왜 학점을 곱해요?", "acceptedAnswer": {"@type": "Answer", "text": "대학과 학교는 보통 (등급 × 학점)의 합을 학점 합으로 나눈 '학점 가중 평균'을 써요. 학점이 큰 과목의 등급이 더 크게 반영돼요."}}, {"@type": "Question", "name": "성취도만 있고 석차등급이 없는 과목은요?", "acceptedAnswer": {"@type": "Answer", "text": "그 과목은 평균에서 빼요. 칸을 비워 두면 계산에서 자동으로 빠져요."}}]}</script></main>
-<footer><div class="w">등급콕은 학생이 만든 무료 계산기예요. 계산 결과는 참고용이고, 실제 성적은 학교 성적표가 기준이에요. 입력한 성적은 서버로 보내지 않고 이 기기에만 저장돼요.</div></footer>
+<footer><div class="w"><p><button class="btn" type="button" id="shr">친구에게 공유하기</button> <span id="shm"></span></p>등급콕은 학생이 만든 무료 계산기예요. 계산 결과는 참고용이고, 실제 성적은 학교 성적표가 기준이에요. 입력한 성적은 서버로 보내지 않고 이 기기에만 저장돼요.</div></footer>
 <script>
 const $=s=>document.querySelector(s);const ls=(k,v)=>{try{if(v===undefined)return localStorage.getItem(k);localStorage.setItem(k,v)}catch(e){return null}};
 const rnd=x=>Math.floor(x+0.5+1e-9);
@@ -67,4 +67,7 @@ function calc(){const a=avg(()=>true),b=avg(r=>['국어','수학','영어'].incl
  ls('dk_avg',JSON.stringify(rows))}
 $('#add').onclick=()=>{rows.push(['','기타',2,null]);draw();calc()};$('#reset').onclick=()=>{rows=DEF.map(x=>x.slice());draw();calc()};
 draw();calc();
-</script></body></html>
+
+document.getElementById('shr').onclick=async()=>{const url=location.href.split('#')[0];try{window.goatcounter&&goatcounter.count&&goatcounter.count({path:'naesin-share',title:'등급콕 공유',event:true})}catch(e){}
+ try{if(navigator.share){await navigator.share({title:'등급콕 · 내신 등급 계산기',url});return}}catch(e){return}
+ try{await navigator.clipboard.writeText(url);document.getElementById('shm').textContent='링크를 복사했어요. 단톡방에 붙여 넣어 보내세요.'}catch(e){}};</script></body></html>

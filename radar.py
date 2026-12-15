@@ -3015,7 +3015,7 @@ def write_site(data, out):
         f.write(js)  # 30분 갱신 때 이 파일을 불러와서 가격·매집 신호만 바꿔요
     path = os.path.join(folder, "index.html")
     with open(path, "w", encoding="utf-8") as f:
-        f.write(TEMPLATE.replace("__ROBOTS__", head_extra())
+        f.write(TEMPLATE.replace("__ROBOTS__", head_extra()).replace("__BASE__", site_url() or "")
                 .replace("__DATA__", js.replace("</", "<\\/")))
     extra = os.path.join(os.path.dirname(os.path.abspath(__file__)), "extra")  # 함께 올리는 다른 정적 사이트 (예: 내신 계산기 naesin/)
     if os.path.isdir(extra):
@@ -3094,7 +3094,7 @@ def _seo_page(f, items, base, upd):
          ("최근 공모·사모가", f"${f['op']:.4g}" if f.get("op") else "–")]
     out = [f"""<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 {head_extra()}<title>{_h(title)}</title><meta name="description" content="{_h(desc)}"><link rel="canonical" href="{base}s/{k}.html">
-<meta property="og:title" content="{_h(title)}"><meta property="og:description" content="{_h(desc)}"><meta property="og:type" content="article">
+<meta property="og:title" content="{_h(title)}"><meta property="og:description" content="{_h(desc)}"><meta property="og:type" content="article"><meta property="og:image" content="{base}og/stocksi.png">
 <script type="application/ld+json">{json.dumps({"@context": "https://schema.org", "@type": "Article", "headline": title, "description": desc, "dateModified": upd, "inLanguage": "ko"}, ensure_ascii=False)}</script>
 <style>{SEO_CSS}</style></head><body><main>
 <header><a href="../">스톡<b>시</b></a><a href="../#s-{k}" style="font-size:14px;font-weight:600;color:#c8102e">앱에서 보기 →</a></header>
@@ -3568,7 +3568,7 @@ TEMPLATE = r"""<!doctype html>
 <html lang="ko"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>스톡시 · 나스닥 소형주 공시 한국어 요약·유상증자·공매도 신호</title>
-<meta property="og:title" content="스톡시 · 나스닥 소형주 공시를 한국어로"><meta property="og:description" content="공시 한국어 요약 · 유상증자 위험 · 공매도 몰림 · 급등 후 급락 이력">
+<meta property="og:title" content="스톡시 · 나스닥 소형주 공시를 한국어로"><meta property="og:image" content="__BASE__og/stocksi.png"><meta name="twitter:card" content="summary_large_image"><meta property="og:description" content="공시 한국어 요약 · 유상증자 위험 · 공매도 몰림 · 급등 후 급락 이력">
 __ROBOTS__
 <link rel="manifest" href="manifest.json"><link rel="apple-touch-icon" href="icon-180.png">
 <meta name="theme-color" content="#ffffff"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="스톡시">
@@ -3779,6 +3779,7 @@ footer.band{background:var(--card);margin-top:40px}
  <div class="hero">
   <div><div class="mut" id="upd"></div>
    <h1>나스닥 소형주, 공시부터 한국어로<a class="intro-t" href="#" onclick="document.documentElement.classList.remove('back');return false">소개 보기</a></h1>
+   <p style="margin:6px 0 0"><button type="button" class="chip shr" data-share="스톡시 · 나스닥 소형주 공시를 한국어로">친구에게 공유하기</button> <span class="mut" id="shm" style="font-size:13px"></span></p>
    <p class="lead">스톡시는 시가총액 1억 달러 미만 나스닥 기업의 공시를 매일 읽고, 한국어 한 줄 요약과 호재·악재, 오늘 변동, 공매도, 워런트, 매집 신호를 한 화면에 정리해요.</p>
   </div>
   <ul class="feat">
@@ -3895,6 +3896,10 @@ footer.band{background:var(--card);margin-top:40px}
 <p>출처: 미국 증권거래위원회(SEC) EDGAR, FINRA(공매도 잔고·일별 공매도 거래량), Nasdaq(상장 목록·시가총액·주가). 데이터는 지연되거나 누락·오류가 있을 수 있으니 원문을 확인하세요.</p></div></footer>
 <script>
 try{if(localStorage.getItem('seen'))document.documentElement.classList.add('back');localStorage.setItem('seen','1')}catch(e){}
+document.addEventListener('click',async e=>{const b=e.target.closest('[data-share]');if(!b)return;const url=location.href.split('#')[0];
+ try{window.goatcounter&&goatcounter.count&&goatcounter.count({path:'share',title:'공유',event:true})}catch(x){}
+ try{if(navigator.share){await navigator.share({title:b.dataset.share,url});return}}catch(x){return}
+ try{await navigator.clipboard.writeText(url);const m=document.getElementById('shm');if(m)m.textContent='링크를 복사했어요. 카톡에 붙여 넣어 보내세요.'}catch(x){}});
 (()=>{const t=document.getElementById('tmore'),sh=document.getElementById('sheet');if(!t||!sh)return;
  t.onclick=()=>{const o=sh.hidden;sh.hidden=!o;t.setAttribute('aria-expanded',o)};
  sh.onclick=e=>{if(e.target===sh||e.target.tagName==='A'){sh.hidden=true;t.setAttribute('aria-expanded','false')}};

@@ -181,14 +181,17 @@ def page(fn, short, title, desc):
     url = BASE + ("" if fn == "index.html" else fn)
     return f"""<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{title}</title><meta name="description" content="{desc}"><link rel="canonical" href="{url}">
-<meta property="og:title" content="{title}"><meta property="og:description" content="{desc}"><meta property="og:type" content="website">
+<meta property="og:title" content="{title}"><meta property="og:description" content="{desc}"><meta property="og:type" content="website"><meta property="og:image" content="{BASE}og.png"><meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23ffe14d'/%3E%3Ctext x='16' y='23' font-size='20' text-anchor='middle' font-family='sans-serif' font-weight='900'%3E1%3C/text%3E%3C/svg%3E">
 <script data-goatcounter="https://{GC}.goatcounter.com/count" async src="https://gc.zgo.at/count.js"></script>
 <style>{CSS}</style></head><body>
 <header><div class="w"><a class="logo" href="./">등급<b>콕</b></a><nav>{nav}</nav></div></header>
 <main class="w">{BODY[fn]}{faq_html}</main>
-<footer><div class="w">등급콕은 학생이 만든 무료 계산기예요. 계산 결과는 참고용이고, 실제 성적은 학교 성적표가 기준이에요. 입력한 성적은 서버로 보내지 않고 이 기기에만 저장돼요.</div></footer>
-<script>{JS_COMMON}{JS[fn]}</script></body></html>"""
+<footer><div class="w"><p><button class="btn" type="button" id="shr">친구에게 공유하기</button> <span id="shm"></span></p>등급콕은 학생이 만든 무료 계산기예요. 계산 결과는 참고용이고, 실제 성적은 학교 성적표가 기준이에요. 입력한 성적은 서버로 보내지 않고 이 기기에만 저장돼요.</div></footer>
+<script>{JS_COMMON}{JS[fn]}
+document.getElementById('shr').onclick=async()=>{{const url=location.href.split('#')[0];try{{window.goatcounter&&goatcounter.count&&goatcounter.count({{path:'naesin-share',title:'등급콕 공유',event:true}})}}catch(e){{}}
+ try{{if(navigator.share){{await navigator.share({{title:'등급콕 · 내신 등급 계산기',url}});return}}}}catch(e){{return}}
+ try{{await navigator.clipboard.writeText(url);document.getElementById('shm').textContent='링크를 복사했어요. 단톡방에 붙여 넣어 보내세요.'}}catch(e){{}}}};</script></body></html>"""
 
 
 os.makedirs("site", exist_ok=True)

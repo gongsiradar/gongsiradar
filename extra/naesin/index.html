@@ -1,6 +1,6 @@
 <!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>등급콕 · 내신 등급 계산기 (5등급제·9등급제)</title><meta name="description" content="내신 석차로 등급 계산, 평균 내신 등급, 지필·수행 환산 점수를 한 번에. 2025년 고1부터 바뀐 5등급제와 9등급제 모두 지원해요."><link rel="canonical" href="https://gongsiradar.github.io/gongsiradar/naesin/">
-<meta property="og:title" content="등급콕 · 내신 등급 계산기 (5등급제·9등급제)"><meta property="og:description" content="내신 석차로 등급 계산, 평균 내신 등급, 지필·수행 환산 점수를 한 번에. 2025년 고1부터 바뀐 5등급제와 9등급제 모두 지원해요."><meta property="og:type" content="website">
+<meta property="og:title" content="등급콕 · 내신 등급 계산기 (5등급제·9등급제)"><meta property="og:description" content="내신 석차로 등급 계산, 평균 내신 등급, 지필·수행 환산 점수를 한 번에. 2025년 고1부터 바뀐 5등급제와 9등급제 모두 지원해요."><meta property="og:type" content="website"><meta property="og:image" content="https://gongsiradar.github.io/gongsiradar/naesin/og.png"><meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23ffe14d'/%3E%3Ctext x='16' y='23' font-size='20' text-anchor='middle' font-family='sans-serif' font-weight='900'%3E1%3C/text%3E%3C/svg%3E">
 <script data-goatcounter="https://stocksi.goatcounter.com/count" async src="https://gc.zgo.at/count.js"></script>
 <style>
@@ -43,7 +43,7 @@ footer{margin-top:50px;border-top:1px solid var(--line);padding-block:20px;color
 <h2>5등급제 한눈에 보기</h2><div class="tw"><table><thead><tr><th>등급</th><th>누적 비율</th><th>100명이면</th></tr></thead><tbody>
 <tr><td>1등급</td><td>10% 이하</td><td>1~10등</td></tr><tr><td>2등급</td><td>34% 이하</td><td>11~34등</td></tr><tr><td>3등급</td><td>66% 이하</td><td>35~66등</td></tr><tr><td>4등급</td><td>90% 이하</td><td>67~90등</td></tr><tr><td>5등급</td><td>100%</td><td>91~100등</td></tr></tbody></table></div>
 <section class="faq"><h2>자주 묻는 질문</h2><h3>5등급제 1등급은 몇 %까지예요?</h3><p>1등급은 상위 10% 이하, 2등급은 34% 이하, 3등급은 66% 이하, 4등급은 90% 이하, 나머지는 5등급이에요. 2025학년도 고1부터 적용돼요.</p><h3>9등급제 등급 비율은요?</h3><p>1등급 4%, 2등급 11%, 3등급 23%, 4등급 40%, 5등급 60%, 6등급 77%, 7등급 89%, 8등급 96%, 9등급 100%(누적)예요. 2026학년도 고3까지 적용돼요.</p></section><script type="application/ld+json">{"@context": "https://schema.org", "@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "5등급제 1등급은 몇 %까지예요?", "acceptedAnswer": {"@type": "Answer", "text": "1등급은 상위 10% 이하, 2등급은 34% 이하, 3등급은 66% 이하, 4등급은 90% 이하, 나머지는 5등급이에요. 2025학년도 고1부터 적용돼요."}}, {"@type": "Question", "name": "9등급제 등급 비율은요?", "acceptedAnswer": {"@type": "Answer", "text": "1등급 4%, 2등급 11%, 3등급 23%, 4등급 40%, 5등급 60%, 6등급 77%, 7등급 89%, 8등급 96%, 9등급 100%(누적)예요. 2026학년도 고3까지 적용돼요."}}]}</script></main>
-<footer><div class="w">등급콕은 학생이 만든 무료 계산기예요. 계산 결과는 참고용이고, 실제 성적은 학교 성적표가 기준이에요. 입력한 성적은 서버로 보내지 않고 이 기기에만 저장돼요.</div></footer>
+<footer><div class="w"><p><button class="btn" type="button" id="shr">친구에게 공유하기</button> <span id="shm"></span></p>등급콕은 학생이 만든 무료 계산기예요. 계산 결과는 참고용이고, 실제 성적은 학교 성적표가 기준이에요. 입력한 성적은 서버로 보내지 않고 이 기기에만 저장돼요.</div></footer>
 <script>
 const $=s=>document.querySelector(s);const ls=(k,v)=>{try{if(v===undefined)return localStorage.getItem(k);localStorage.setItem(k,v)}catch(e){return null}};
 const rnd=x=>Math.floor(x+0.5+1e-9);
@@ -52,4 +52,7 @@ function cuts(n,sys){return CUM[sys].map(p=>Math.min(n,rnd(n*p/100)))}
 // 동점자가 없으면 '수강자 × 누적 비율 반올림' 인원으로, 동점자가 있으면 중간석차백분율로 정해요(시행지침 예시와 같게)
 function gradeOf(mid,n,sys,t){if(t>1){const p=mid/n*100;const C=CUM[sys];for(let i=0;i<C.length;i++)if(p<=C[i]+1e-9)return i+1;return C.length}
  const c=cuts(n,sys);for(let i=0;i<c.length;i++)if(mid<=c[i]+1e-9)return i+1;return c.length}
-</script></body></html>
+
+document.getElementById('shr').onclick=async()=>{const url=location.href.split('#')[0];try{window.goatcounter&&goatcounter.count&&goatcounter.count({path:'naesin-share',title:'등급콕 공유',event:true})}catch(e){}
+ try{if(navigator.share){await navigator.share({title:'등급콕 · 내신 등급 계산기',url});return}}catch(e){return}
+ try{await navigator.clipboard.writeText(url);document.getElementById('shm').textContent='링크를 복사했어요. 단톡방에 붙여 넣어 보내세요.'}catch(e){}};</script></body></html>
