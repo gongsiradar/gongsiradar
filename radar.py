@@ -2581,7 +2581,8 @@ def main():
     try:
         track(data, "full")
     except Exception as e:
-        print("    ※ 성적표 오류:", e)
+        import traceback
+        print("    ※ 성적표 오류:", e, traceback.format_exc()[-600:].replace("\n", " | "))
     if PUSH_APP and PUSH_KEY:
         push_events(data, base, "filings")
         push_changes(data, base)
@@ -2834,10 +2835,10 @@ def track(data, mode):
     h["cal"] = {k: e for k, e in cal.items() if e["d"] >= old}
     ops = h.setdefault("op", {})  # 최근 공모·사모가 (공시 7일이 지나도 180일 동안 남겨요)
     for i in data["items"]:
-        if i.get("op") and (i["k"] not in ops or ops[i["k"]]["d"] <= i["d"]):
+        if i.get("op") and i.get("d") and (i["k"] not in ops or (ops[i["k"]].get("d") or "") <= i["d"]):
             ops[i["k"]] = {"p": i["op"], "d": i["d"], "a": i["a"]}
     far = (now - timedelta(days=180)).strftime("%Y%m%d")
-    h["op"] = {k: o for k, o in ops.items() if o["d"] >= far}
+    h["op"] = {k: o for k, o in ops.items() if (o.get("d") or "") >= far}
     for k, o in h["op"].items():
         if k in F:
             F[k]["op"], F[k]["opd"] = o["p"], o["d"]
@@ -3546,7 +3547,8 @@ def quick(out):
     try:
         track(data, "quick")
     except Exception as e:
-        print("    ※ 성적표 오류:", e)
+        import traceback
+        print("    ※ 성적표 오류:", e, traceback.format_exc()[-600:].replace("\n", " | "))
     if want_brief:
         try:
             briefing(data)
