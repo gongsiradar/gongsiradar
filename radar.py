@@ -2808,6 +2808,9 @@ def track(data, mode):
             if (f.get("sho") or {}).get("n") == 1 and f["k"] not in rsho:  # Reg SHO 목록에 새로 올라오면
                 ev[f"sho:{f['k']}:{today}"] = {"k": f["k"], "t": "sho", "ts": ts, "d": today, "px": f["tpx"]}
     day = session_day()
+    print(f"    성적표 진단: 공시 {len(data['items'])}건 중 강도 2 이상 {sum(1 for i in data['items'] if abs(i.get('p') or 0) >= 2)}건, "
+          f"가격 있는 것 {sum(1 for i in data['items'] if abs(i.get('p') or 0) >= 2 and price(i['k']))}건 · 종목 {len(F)}곳 중 가격 {sum(1 for f in F.values() if f.get('tpx'))}곳 · "
+          f"매집 al≥2 {sum(1 for f in data['firms'] if f.get('al', 0) >= 2)}곳, 그중 오늘({day}) {sum(1 for f in data['firms'] if f.get('al', 0) >= 2 and f.get('accd') == day)}곳")
     for f in data["firms"]:
         if f.get("al", 0) >= 2 and f.get("accd") == day and f.get("tpx") and f"acc:{day}:{f['k']}" not in ev:
             ev[f"acc:{day}:{f['k']}"] = {"k": f["k"], "t": "acc", "ts": ts, "d": today, "px": f["tpx"],
