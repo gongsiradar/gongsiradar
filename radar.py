@@ -2959,8 +2959,8 @@ def track(data, mode):
     for f in data["firms"]:
         c = f.get("tchg") if f.get("tchg") is not None else f.get("dchg")
         if c is not None and abs(c) >= 30:
-            old = rep["mv"].get(f["k"])
-            if not old or abs(c) > abs(old["c"]):
+            prev_mv = rep["mv"].get(f["k"])  # (이름이 'old'면 아래 일정 계산의 old 날짜를 덮어써서 성적표가 멈췄어요)
+            if not prev_mv or abs(c) > abs(prev_mv["c"]):
                 rep["mv"][f["k"]] = {"c": round(c, 1), "d": today, "n": f.get("n") or ""}
     rep["dl"] = sorted(f["k"] for f in data["firms"] if f.get("dl", 0) >= 2)
     ht = rep.setdefault("ht", {})
