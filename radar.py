@@ -486,7 +486,7 @@ def live_quotes(tickers):
 
     res = {}
     with ThreadPoolExecutor(max_workers=PRICE_WORKERS) as pool:
-        first = batch(chunks[0]) if chunks else {}
+        first = batch(chunks[0]) if chunks and not NASDAQ_DOWN else {}
         res.update(first)
         if first:
             for r in pool.map(batch, chunks[1:]):
@@ -504,7 +504,7 @@ def live_quotes(tickers):
         except Exception as e:
             LIVE_DIAG.setdefault("info_error", str(e)[:200])
             return {}
-    miss = [t for t in tickers if t not in res]
+    miss = [] if NASDAQ_DOWN or not first else [t for t in tickers if t not in res]
     if len(miss) > len(tickers) // 2:  # watchlist가 안 되면 종목별로 (전날 거래대금 상위부터 일부만)
         miss = miss[:500]
     with ThreadPoolExecutor(max_workers=PRICE_WORKERS) as pool:
@@ -522,8 +522,8 @@ def live_quotes(tickers):
         except Exception as e:
             LIVE_DIAG.setdefault("yahoo_error", str(e)[:150])
         return {}
-    miss = [t for t in tickers if t not in res][:400]
-    if miss and len(res) >= len(tickers) // 3:
+    miss = [t for t in tickers if t not in res]
+    if miss:
         before = len(res)
         with ThreadPoolExecutor(max_workers=PRICE_WORKERS) as pool:
             for r in pool.map(yq, miss):
@@ -613,6 +613,32 @@ def latest(specs, periods, ciks):
     return out
 
 
+def yahoo_caps(names, listed, floats):
+    """{티커: 시가총액}. 유통시총이 기준의 5배를 넘는 큰 회사는 빼고 계산해요. 너무 적게 받으면 None."""
+    from concurrent.futures import ThreadPoolExecutor
+    shares = latest([("dei", "EntityCommonStockSharesOutstanding", "shares")], quarters(7), set(names))
+    todo = {}
+    for c, (name, tickers) in names.items():
+        cand = [t for t in tickers if listed is None or t in listed]
+        if cand and c in shares and not (c in floats and floats[c][0] > MAX_CAP * 5):
+            todo[cand[0]] = shares[c][0]
+
+    def last(t):
+        try:
+            m = json.loads(fetch(f"https://query1.finance.yahoo.com/v8/finance/chart/{t}?interval=1d&range=5d",
+                                 sec=False, timeout=PRICE_TIMEOUT))["chart"]["result"][0]["meta"]
+            return t, float(m.get("regularMarketPrice") or 0)
+        except Exception:
+            return t, 0
+    out = {}
+    with ThreadPoolExecutor(max_workers=PRICE_WORKERS) as pool:
+        for t, px in pool.map(last, list(todo)):
+            if px > 0:
+                out[t] = round(px * todo[t])
+                QUOTES.setdefault(t, (px, None))
+    return out if len(out) >= len(todo) // 2 and len(out) > 300 else None
+
+
 def universe():
     print("1/7 기업 목록과 시가총액을 받는 중...")
     tk = json.loads(fetch("https://www.sec.gov/files/company_tickers_exchange.json"))
@@ -629,12 +655,30 @@ def universe():
         listed = None
         print("    ※ 나스닥 공식 상장 목록을 받지 못해 SEC 거래소 정보만 썼어요")
     try:
+        if NASDAQ_DOWN:
+            raise RuntimeError("나스닥 API 응답 없음")
         caps = screener()
         print(f"    오늘 시가총액 {len(caps):,}개")
+        h = load_hist()
+        h["caps"] = {"d": datetime.now(KST).strftime("%Y-%m-%d"), "c": {k: round(v) for k, v in caps.items() if v}}
+        save_hist(h)
     except Exception:
-        caps = None
-        print("    ※ 오늘 시가총액을 받지 못해 유통시총(public float)으로 대신했어요 (해외 기업은 빠져요)")
+        old = load_hist().get("caps") or {}
+        if old.get("c") and old.get("d", "") >= (datetime.now(KST) - timedelta(days=21)).strftime("%Y-%m-%d"):
+            caps = old["c"]
+            print(f"    ※ 오늘 시가총액을 받지 못해 {old['d']} 목록({len(caps):,}개)을 썼어요")
+        else:
+            caps = None
     floats = latest([("dei", "EntityPublicFloat", "USD")], quarters(8), set(names))
+    if caps is None:  # 시가총액 목록이 없으면: SEC 주식 수 × 야후 가격으로 직접 계산해요
+        caps = yahoo_caps(names, listed, floats)
+        if caps is not None:
+            print(f"    ※ 나스닥 시가총액 대신 'SEC 주식 수 × 야후 가격'으로 {len(caps):,}곳 계산했어요")
+            h = load_hist()
+            h["caps"] = {"d": datetime.now(KST).strftime("%Y-%m-%d"), "c": caps}
+            save_hist(h)
+        else:
+            print("    ※ 오늘 시가총액을 받지 못해 유통시총(public float)으로 대신했어요 (해외 기업은 빠져요)")
     today = datetime.now(KST).strftime("%Y-%m-%d")
     firms = {}
     for c, (name, tickers) in names.items():
@@ -791,19 +835,62 @@ def adjust_split(pts):
     return pts, None
 
 
+NASDAQ_DOWN = False  # 나스닥 API가 막히면(시간 초과) True로 바꾸고 야후로 받아요
+
+
+def check_nasdaq():
+    """나스닥 API가 응답하는지 한 번만 확인해요. 12/17부터 GitHub 서버에서 시간 초과가 나서,
+    안 되면 처음부터 야후로 받아 기다리는 시간을 없애요."""
+    global NASDAQ_DOWN
+    for _ in range(2):
+        try:
+            fetch("https://api.nasdaq.com/api/quote/AAPL/info?assetclass=stocks", sec=False, timeout=8)
+            NASDAQ_DOWN = False
+            return
+        except Exception as e:
+            err = str(e)[:80]
+    NASDAQ_DOWN = True
+    print(f"    ※ 나스닥 API가 응답하지 않아요({err}). 가격은 야후에서 받아요")
+
+
+def yahoo_daily(ticker, rng="3mo"):
+    """야후 일봉: ([(MM/DD/YYYY, 종가, 고가, 저가, 거래량)] 최신 날짜부터, [(병합 시행일, 배수)]). 가격은 병합이 반영돼 있어요."""
+    d = json.loads(fetch(f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}?interval=1d&range={rng}&events=split",
+                         sec=False, timeout=PRICE_TIMEOUT + 5))
+    r = d["chart"]["result"][0]
+    off = int(r["meta"].get("gmtoffset") or -18000)
+    q = r["indicators"]["quote"][0]
+    pts = []
+    for t, c, h, l, v in zip(r.get("timestamp") or [], q.get("close") or [], q.get("high") or [], q.get("low") or [], q.get("volume") or []):
+        if c:
+            pts.append((datetime.fromtimestamp(t + off, tz=timezone.utc).strftime("%m/%d/%Y"), float(c), float(h or c), float(l or c), int(v or 0)))
+    spl = []
+    for x in ((r.get("events") or {}).get("splits") or {}).values():
+        num, den = x.get("numerator") or 0, x.get("denominator") or 0
+        if num and den and den > num:  # 병합(역분할)만
+            spl.append((datetime.fromtimestamp(x["date"] + off, tz=timezone.utc).strftime("%Y-%m-%d"), round(den / num)))
+    return pts[::-1], spl
+
+
 def one_price(ticker, start, end, skip_date=None):
     """한 종목의 최근 주가로 변동성을 계산해요. 실패하면 None. skip_date(장중인 오늘)는 빼요."""
-    try:
-        d = json.loads(fetch(HIST.format(ticker, f"{start:%Y-%m-%d}", f"{end:%Y-%m-%d}"),
-                             sec=False, timeout=PRICE_TIMEOUT))
-    except Exception:
-        return None
     pts = []
-    for r in ((d.get("data") or {}).get("tradesTable") or {}).get("rows") or []:
-        c = _pf(r.get("close"))
-        if c:
-            pts.append((r.get("date", ""), c, _pf(r.get("high")) or c, _pf(r.get("low")) or c,
-                        _pf(str(r.get("volume") or "").replace(",", "")) or 0))
+    if not NASDAQ_DOWN:
+        try:
+            d = json.loads(fetch(HIST.format(ticker, f"{start:%Y-%m-%d}", f"{end:%Y-%m-%d}"),
+                                 sec=False, timeout=PRICE_TIMEOUT))
+            for r in ((d.get("data") or {}).get("tradesTable") or {}).get("rows") or []:
+                c = _pf(r.get("close"))
+                if c:
+                    pts.append((r.get("date", ""), c, _pf(r.get("high")) or c, _pf(r.get("low")) or c,
+                                _pf(str(r.get("volume") or "").replace(",", "")) or 0))
+        except Exception:
+            pts = []
+    if not pts:  # 나스닥이 안 되면 야후 일봉으로
+        try:
+            pts = yahoo_daily(ticker, "3mo")[0]
+        except Exception:
+            return None
     if skip_date:
         pts = [x for x in pts if x[0] != skip_date]
     pts = pts[:PRICE_DAYS + 1]  # 최신 날짜부터 와요
@@ -852,19 +939,27 @@ def adjust_all(pts, found=None):
 def pump_dumps(ticker):
     """1년치 주가에서 '급등 후 급락' 구간을 찾아요. [{s: 시작일, p: 고점일, up%, pk: 고점가, t: 바닥일, dn%}]"""
     end = datetime.now(KST).date()
-    try:
-        d = json.loads(fetch(HIST_Y.format(ticker, end - timedelta(days=370), end), sec=False, timeout=PRICE_TIMEOUT + 8))
-    except Exception:
-        return None
-    pts = []
-    for r in ((d.get("data") or {}).get("tradesTable") or {}).get("rows") or []:
-        c = _pf(r.get("close"))
-        if c:
-            pts.append((r.get("date", ""), c, _pf(r.get("high")) or c, _pf(r.get("low")) or c, 0))
+    pts, ysplits = [], None
+    if not NASDAQ_DOWN:
+        try:
+            d = json.loads(fetch(HIST_Y.format(ticker, end - timedelta(days=370), end), sec=False, timeout=PRICE_TIMEOUT + 8))
+            for r in ((d.get("data") or {}).get("tradesTable") or {}).get("rows") or []:
+                c = _pf(r.get("close"))
+                if c:
+                    pts.append((r.get("date", ""), c, _pf(r.get("high")) or c, _pf(r.get("low")) or c, 0))
+        except Exception:
+            pts = []
+    if not pts:  # 나스닥이 안 되면 야후 1년 일봉 (병합은 이미 반영돼 있고, 병합 기록은 따로 와요)
+        try:
+            pts, ysplits = yahoo_daily(ticker, "1y")
+        except Exception:
+            return None
     if len(pts) < 30:
         return None
     splits = []
     pts = adjust_all(pts, splits)[::-1]  # 오래된 날짜부터
+    if ysplits:
+        splits += [(d, r) for d, r in ysplits]
     iso = lambda s: f"{s[6:10]}-{s[0:2]}-{s[3:5]}" if len(s) == 10 and s[2] == "/" else s
     info = {}
     for key, lim in (("b1", 1.0), ("b01", 0.1)):  # 지금까지 $1 미만(·$0.10 이하)으로 끝난 날이 연속 며칠인지, 언제부터인지
@@ -2508,6 +2603,7 @@ def main():
     p.add_argument("--names", action="store_true", help="대상 기업 티커와 영어 이름만 출력 (한국어 이름 만들기용)")
     a = p.parse_args()
     ua()
+    check_nasdaq()
     if a.names:
         firms = universe()
         ko = load_ko()
