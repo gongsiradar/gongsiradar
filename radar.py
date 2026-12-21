@@ -2745,12 +2745,20 @@ def bio_schedule(firms):
     return out
 
 
+_HIST = None
+
+
 def load_hist():
-    try:
-        with open(hist_path(), encoding="utf-8") as fh:
-            return json.load(fh)
-    except Exception:
-        return {"since": datetime.now(KST).strftime("%Y-%m-%d"), "ev": {}}
+    """한 번 실행 동안에는 같은 기록 묶음을 모두가 함께 써요. 예전에는 함수마다 따로 읽고 따로 저장해서,
+    늦게 저장한 쪽이 성적표에 새로 적은 신호를 옛날 내용으로 덮어썼어요."""
+    global _HIST
+    if _HIST is None:
+        try:
+            with open(hist_path(), encoding="utf-8") as fh:
+                _HIST = json.load(fh)
+        except Exception:
+            _HIST = {"since": datetime.now(KST).strftime("%Y-%m-%d"), "ev": {}}
+    return _HIST
 
 
 def _ret(px0, px1):
